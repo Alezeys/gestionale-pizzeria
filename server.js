@@ -1,0 +1,609 @@
+const express = require('express');
+const cors    = require('cors');
+const path    = require('path');
+const session = require('express-session');
+const bcrypt  = require('bcryptjs');
+const db      = require('./db');
+require("./backup-scheduler");
+
+const app  = express();
+const PORT = process.env.PORT || 3000;
+
+app.use(cors());
+app.use(express.json());
+app.use(express.static(path.join(__dirname, 'public')));
+
+const SqliteStore = require('better-sqlite3-session-store')(session);
+app.use(session({
+  store: new SqliteStore({
+    client: db,
+    expired: { clear: true, intervalMs: 900000 }
+  }),
+  secret: process.env.SESSION_SECRET || (() => { console.warn('[WARN] SESSION_SECRET non impostato! Uso fallback INSICURO. Imposta SESSION_SECRET in produzione.'); return 'pizzeria-gestionale-secret-cambiami-in-produzione'; })(),
+  resave: false,
+  saveUninitialized: false,
+  cookie: { maxAge: 30 * 24 * 60 * 60 * 1000 }
+}));
+
+app.post('/api/login', (req, res) => {
+  const { username, password } = req.body;
+  const user = db.prepare(`SELECT * FROM users WHERE username = ?`).get(username);
+  if (user && bcrypt.compareSync(password, user.password_hash)) {
+    req.session.userId = user.id; req.session.role = user.role; req.session.name = user.name; req.session.driverId = user.driver_id;
+    res.json({ success: true, user: { name: user.name, role: user.role } });
+  } else { res.status(401).json({ error: 'Credenziali non valide.' }); }
+});
+app.post('/api/logout', (req, res) => { req.session.destroy(); res.json({ success: true }); });
+app.get('/api/me', (req, res) => { if (req.session.userId) res.json({ authenticated: true, user: { name: req.session.name, role: req.session.role } }); else res.json({ authenticated: false }); });
+app.get('/api/health', (req, res) => res.json({ status: 'ok' }));
+
+function getOrderDetails(orderId) {
+  const ordine = db.prepare(`SELECT o.*, c.name AS customer_name, d.name AS driver_name FROM orders o LEFT JOIN customers c ON c.id = o.customer_id LEFT JOIN drivers d ON d.id = o.driver_id WHERE o.id = ? AND o.restaurant_id = 1`).get(orderId);
+  if (!ordine) return null;
+  const items = db.prepare(`SELECT oi.id, oi.menu_item_id, mi.name AS menu_item_name, oi.quantity, oi.unit_price_cents, oi.notes FROM order_items oi JOIN menu_items mi ON mi.id = oi.menu_item_id WHERE oi.order_id = ?`).all(orderId);
+  const getMods = db.prepare(`SELECT m.id, m.action, m.price_adjustment_cents, i.name AS ingredient_name FROM order_item_modifiers m JOIN ingredients i ON i.id = m.ingredient_id WHERE m.order_item_id = ?`);
+  for (const item of items) item.modifiers = getMods.all(item.id);
+  ordine.items = items;
+  return ordine;
+}
+
+function requireAuth(req, res, next) {
+  if (req.session.userId) return next();
+  res.status(401).json({ error: 'Non autorizzato.' });
+}
+
+function requireRole(roles) {
+  return (req, res, next) => {
+    if (!req.session.userId) return res.status(401).json({ error: 'Non autorizzato.' });
+    if (!roles.includes(req.session.role)) return res.status(403).json({ error: 'Permessi insufficienti.' });
+    next();
+  };
+}
+
+app.use('/api', requireAuth);
+
+app.get('/api/users', requireRole(['admin']), (req, res) => { res.json(db.prepare(`SELECT u.id, u.username, u.name, u.role, u.driver_id, d.name AS driver_name, u.created_at FROM users u LEFT JOIN drivers d ON d.id = u.driver_id WHERE u.restaurant_id = 1`).all()); });
+app.post('/api/users', requireRole(['admin']), (req, res) => {
+  try {
+    const { username, password, name, role, driver_id } = req.body;
+    if (!username || !password || !name || !['admin', 'cassa', 'cucina', 'fattorino'].includes(role)) return res.status(400).json({ error: 'Dati non validi.' });
+    const hash = bcrypt.hashSync(password, 10);
+    const info = db.prepare(`INSERT INTO users (restaurant_id, username, password_hash, name, role, driver_id) VALUES (1, ?, ?, ?, ?, ?)`).run(username.trim(), hash, name.trim(), role, driver_id || null);
+    res.status(201).json({ id: info.lastInsertRowid, username, name, role });
+  } catch (err) { if (err.code === 'SQLITE_CONSTRAINT_UNIQUE') return res.status(400).json({ error: 'Username già esistente.' }); res.status(500).json({ error: 'Errore.' }); }
+});
+app.delete('/api/users/:id', requireRole(['admin']), (req, res) => { const id = parseInt(req.params.id, 10); if (id === req.session.userId) return res.status(400).json({ error: 'Non puoi eliminare te stesso.' }); db.prepare(`DELETE FROM users WHERE id = ?`).run(id); res.json({ success: true }); });
+
+app.get('/api/settings', (req, res) => { const rows = db.prepare(`SELECT key, value FROM settings WHERE restaurant_id = 1`).all(); const settings = {}; for (const r of rows) settings[r.key] = r.value; res.json(settings); });
+app.put('/api/settings', requireRole(['admin']), (req, res) => { const upsert = db.prepare(`INSERT INTO settings (restaurant_id, key, value) VALUES (1, ?, ?) ON CONFLICT (restaurant_id, key) DO UPDATE SET value = excluded.value`); const applyAll = db.transaction((entries) => { for (const [k, v] of entries) upsert.run(k, String(v)); }); applyAll(Object.entries(req.body)); res.json({ success: true }); });
+
+app.get('/api/time-slots', (req, res) => {
+  try {
+    const date = req.query.date || new Date().toISOString().slice(0, 10);
+    const s = db.prepare(`SELECT key, value FROM settings WHERE restaurant_id = 1`).all();
+    const settings = {}; for (const r of s) settings[r.key] = r.value;
+    const capacity = parseInt(settings.slot_capacity) || 10;
+    const interval = parseInt(settings.slot_interval_minutes) || 15;
+    const openTime = settings.opening_time || '18:00';
+    const closeTime = settings.closing_time || '23:30';
+    const rows = db.prepare(`SELECT substr(o.scheduled_for, 12, 5) AS slot_time, SUM(oi.quantity) AS pizza_count FROM orders o JOIN order_items oi ON oi.order_id = o.id JOIN menu_items mi ON mi.id = oi.menu_item_id LEFT JOIN categories c ON c.id = mi.category_id WHERE o.restaurant_id = 1 AND o.status != 'annullato' AND substr(o.scheduled_for, 1, 10) = ? AND (c.name IS NULL OR LOWER(c.name) LIKE '%pizz%') GROUP BY o.scheduled_for`).all(date);
+    const occupiedMap = {}; for (const r of rows) occupiedMap[r.slot_time] = r.pizza_count;
+    const [oh, om] = openTime.split(':').map(Number); const [ch, cm] = closeTime.split(':').map(Number);
+    const startM = oh * 60 + om; const endM = ch * 60 + cm;
+    const slots = [];
+    for (let m = startM; m < endM; m += interval) {
+      const hh = String(Math.floor(m / 60)).padStart(2, '0');
+      const mm = String(m % 60).padStart(2, '0');
+      const timeStr = `${hh}:${mm}`;
+      const occupied = occupiedMap[timeStr] || 0;
+      const available = Math.max(0, capacity - occupied);
+      const percentFree = capacity > 0 ? (available / capacity) * 100 : 0;
+      let color = 'green';
+      if (percentFree <= 10) color = 'red';
+      else if (percentFree < 50) color = 'yellow';
+      slots.push({ time: timeStr, occupied, capacity, available, percent_free: Math.round(percentFree), color, scheduled_for: `${date} ${timeStr}` });
+    }
+    res.json({ date, capacity, interval, opening_time: openTime, closing_time: closeTime, slots });
+  } catch (err) { console.error(err); res.status(500).json({ error: 'Errore slot.' }); }
+});
+
+app.get('/api/categories', (req, res) => { res.json(db.prepare(`SELECT * FROM categories WHERE restaurant_id = 1 ORDER BY sort_order ASC, name ASC`).all()); });
+app.post('/api/categories', requireRole(['admin']), (req, res) => { const { name } = req.body; if (!name || name.trim() === '') return res.status(400).json({ error: 'Nome obbligatorio.' }); const max = db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS max FROM categories').get().max; const i = db.prepare(`INSERT INTO categories (restaurant_id, name, sort_order) VALUES (1, ?, ?)`).run(name.trim(), max + 1); res.status(201).json(db.prepare('SELECT * FROM categories WHERE id = ?').get(i.lastInsertRowid)); });
+app.put('/api/categories/:id', requireRole(['admin']), (req, res) => { db.prepare(`UPDATE categories SET name = ? WHERE id = ?`).run(req.body.name.trim(), parseInt(req.params.id, 10)); res.json({ success: true }); });
+app.delete('/api/categories/:id', requireRole(['admin']), (req, res) => { db.prepare(`DELETE FROM categories WHERE id = ?`).run(parseInt(req.params.id, 10)); res.json({ success: true }); });
+app.patch('/api/categories/:id/move', requireRole(['admin']), (req, res) => {
+  const id = parseInt(req.params.id, 10); const { direction } = req.body;
+  const current = db.prepare('SELECT id, sort_order FROM categories WHERE id = ?').get(id);
+  if (!current) return res.status(404).json({ error: 'Non trovato.' });
+  let target = direction === 'up' ? db.prepare('SELECT id, sort_order FROM categories WHERE sort_order < ? ORDER BY sort_order DESC LIMIT 1').get(current.sort_order) : db.prepare('SELECT id, sort_order FROM categories WHERE sort_order > ? ORDER BY sort_order ASC LIMIT 1').get(current.sort_order);
+  if (!target) return res.json({ success: true });
+  db.transaction(() => { db.prepare('UPDATE categories SET sort_order = ? WHERE id = ?').run(target.sort_order, current.id); db.prepare('UPDATE categories SET sort_order = ? WHERE id = ?').run(current.sort_order, target.id); })();
+  res.json({ success: true });
+});
+
+app.get('/api/menu', (req, res) => { res.json(db.prepare(`SELECT m.*, c.name AS category_name FROM menu_items m LEFT JOIN categories c ON c.id = m.category_id WHERE m.restaurant_id = 1 ORDER BY c.sort_order ASC, m.name ASC`).all()); });
+app.post('/api/menu', requireRole(['admin']), (req, res) => { const i = db.prepare(`INSERT INTO menu_items (name, description, price_cents, category_id, restaurant_id) VALUES (?, ?, ?, ?, 1)`).run(req.body.name.trim(), req.body.description || null, Math.round(req.body.price_cents), req.body.category_id || null); res.status(201).json(db.prepare('SELECT * FROM menu_items WHERE id = ?').get(i.lastInsertRowid)); });
+app.put('/api/menu/:id', requireRole(['admin']), (req, res) => { db.prepare(`UPDATE menu_items SET name = ?, description = ?, price_cents = ?, category_id = ? WHERE id = ?`).run(req.body.name.trim(), req.body.description || null, Math.round(req.body.price_cents), req.body.category_id || null, parseInt(req.params.id, 10)); res.json({ success: true }); });
+app.patch('/api/menu/:id/availability', (req, res) => { db.prepare(`UPDATE menu_items SET is_available = ? WHERE id = ?`).run(req.body.is_available ? 1 : 0, parseInt(req.params.id, 10)); res.json({ success: true }); });
+app.delete('/api/menu/:id', requireRole(['admin']), (req, res) => { try { db.prepare(`DELETE FROM menu_items WHERE id = ?`).run(parseInt(req.params.id, 10)); res.json({ success: true }); } catch(e) { res.status(409).json({ error: 'Piatto ordinato, non eliminabile.' }); } });
+
+app.get('/api/ingredients', (req, res) => { res.json(db.prepare(`SELECT * FROM ingredients WHERE restaurant_id = 1 ORDER BY name`).all()); });
+app.post('/api/ingredients', requireRole(['admin']), (req, res) => { const i = db.prepare(`INSERT INTO ingredients (restaurant_id, name, unit, cost_per_unit_cents, low_stock_threshold) VALUES (1, ?, ?, ?, ?)`).run(req.body.name.trim(), req.body.unit || 'g', Math.round(req.body.cost_per_unit_cents), Math.round(req.body.low_stock_threshold) || 1000); res.status(201).json(db.prepare('SELECT * FROM ingredients WHERE id = ?').get(i.lastInsertRowid)); });
+app.put('/api/ingredients/:id', requireRole(['admin']), (req, res) => { db.prepare(`UPDATE ingredients SET name = ?, unit = ?, cost_per_unit_cents = ?, low_stock_threshold = ? WHERE id = ?`).run(req.body.name.trim(), req.body.unit, Math.round(req.body.cost_per_unit_cents), Math.round(req.body.low_stock_threshold) || 1000, parseInt(req.params.id, 10)); res.json({ success: true }); });
+app.delete('/api/ingredients/:id', requireRole(['admin']), (req, res) => { try { db.prepare('DELETE FROM ingredients WHERE id = ?').run(parseInt(req.params.id, 10)); res.json({ success: true }); } catch (e) { res.status(409).json({ error: 'In uso.' }); } });
+app.post('/api/ingredients/:id/stock', requireRole(['admin']), (req, res) => { const id = parseInt(req.params.id, 10); const { quantity } = req.body; if (!quantity || isNaN(quantity)) return res.status(400).json({ error: 'Quantità non valida.' }); db.prepare(`UPDATE ingredients SET stock_quantity = stock_quantity + ? WHERE id = ?`).run(parseInt(quantity, 10), id); res.json({ success: true }); });
+
+app.get('/api/menu/:id/recipe', (req, res) => { res.json(db.prepare(`SELECT r.id, r.quantity, i.id AS ingredient_id, i.name, i.unit, i.cost_per_unit_cents FROM recipe_items r JOIN ingredients i ON i.id = r.ingredient_id WHERE r.menu_item_id = ?`).all(parseInt(req.params.id, 10))); });
+app.post('/api/menu/:id/recipe', requireRole(['admin']), (req, res) => { const id = parseInt(req.params.id, 10); db.transaction(() => { db.prepare('DELETE FROM recipe_items WHERE menu_item_id = ?').run(id); const ins = db.prepare(`INSERT INTO recipe_items (restaurant_id, menu_item_id, ingredient_id, quantity) VALUES (1, ?, ?, ?)`); for (const i of req.body.items) ins.run(id, i.ingredient_id, i.quantity); })(); res.json({ success: true }); });
+
+app.get('/api/customers', (req, res) => { const q = (req.query.q || '').trim(); const like = q ? `%${q}%` : null; res.json(db.prepare(`SELECT c.*, COUNT(o.id) AS order_count, COALESCE(SUM(o.total_cents), 0) AS total_spent_cents, MAX(o.created_at) AS last_order_date FROM customers c LEFT JOIN orders o ON o.customer_id = c.id AND o.status != 'annullato' WHERE c.restaurant_id = 1 AND (? IS NULL OR c.name LIKE ? OR c.phone LIKE ?) GROUP BY c.id ORDER BY last_order_date DESC, c.name ASC LIMIT 100`).all(like, like, like)); });
+app.post('/api/customers', (req, res) => { const { name, phone, address, notes } = req.body; if (phone) { const ex = db.prepare('SELECT * FROM customers WHERE restaurant_id = 1 AND phone = ?').get(phone.trim()); if (ex) return res.status(200).json(ex); } const i = db.prepare(`INSERT INTO customers (restaurant_id, name, phone, address, notes) VALUES (1, ?, ?, ?, ?)`).run(name.trim(), phone || null, address || null, notes || null); res.status(201).json(db.prepare('SELECT * FROM customers WHERE id = ?').get(i.lastInsertRowid)); });
+
+app.get('/api/drivers', (req, res) => { const act = req.query.active === '1'; res.json(db.prepare(`SELECT * FROM drivers WHERE restaurant_id = 1 ${act ? 'AND is_active = 1' : ''} ORDER BY name`).all()); });
+app.post('/api/drivers', requireRole(['admin']), (req, res) => { const i = db.prepare(`INSERT INTO drivers (restaurant_id, name, phone) VALUES (1, ?, ?)`).run(req.body.name.trim(), req.body.phone || null); res.status(201).json(db.prepare('SELECT * FROM drivers WHERE id = ?').get(i.lastInsertRowid)); });
+app.put('/api/drivers/:id', requireRole(['admin']), (req, res) => { db.prepare(`UPDATE drivers SET name = ?, phone = ? WHERE id = ?`).run(req.body.name.trim(), req.body.phone || null, parseInt(req.params.id, 10)); res.json({ success: true }); });
+app.patch('/api/drivers/:id/active', requireRole(['admin']), (req, res) => { db.prepare(`UPDATE drivers SET is_active = ? WHERE id = ?`).run(req.body.is_active ? 1 : 0, parseInt(req.params.id, 10)); res.json({ success: true }); });
+app.delete('/api/drivers/:id', requireRole(['admin']), (req, res) => { try { db.prepare('DELETE FROM drivers WHERE id = ?').run(parseInt(req.params.id, 10)); res.json({ success: true }); } catch (e) { res.status(409).json({ error: 'Fattorino usato in ordini.' }); } });
+
+// Whitelist order_type — usata in POST /api/orders. Non rimuovere.
+const TIPI_VALIDI = ['asporto', 'consegna', 'al_tavolo'];
+
+app.post('/api/orders', requireRole(['admin', 'cassa']), (req, res) => {
+  try {
+    const { customer_id, order_type, delivery_address, notes, items, scheduled_for } = req.body;
+    if (!TIPI_VALIDI.includes(order_type) || !Array.isArray(items) || items.length === 0) return res.status(400).json({ error: 'Dati non validi.' });
+    if (!scheduled_for) return res.status(400).json({ error: 'Orario (scheduled_for) obbligatorio.' });
+    const getMenuItem = db.prepare(`SELECT id, name, price_cents, is_available FROM menu_items WHERE id = ?`);
+    let total_cents = 0; const righePronte = [];
+    for (const it of items) {
+      const piatto = getMenuItem.get(it.menu_item_id);
+      if (!piatto || !piatto.is_available) return res.status(400).json({ error: `Piatto non disponibile.` });
+      let prezzoUnitario = piatto.price_cents; const modifiers = [];
+      if (Array.isArray(it.modifiers)) {
+        for (const mod of it.modifiers) {
+          const ing = db.prepare('SELECT id FROM ingredients WHERE id = ?').get(mod.ingredient_id);
+          if (!ing) continue;
+          const adjustment = mod.action === 'add' ? (Math.round(mod.price_adjustment_cents) || 0) : 0;
+          prezzoUnitario += adjustment; modifiers.push({ ingredient_id: mod.ingredient_id, action: mod.action, price_adjustment_cents: adjustment });
+        }
+      }
+      total_cents += prezzoUnitario * it.quantity;
+      righePronte.push({ menu_item_id: piatto.id, quantity: it.quantity, unit_price_cents: prezzoUnitario, notes: it.notes || null, modifiers });
+    }
+    const orderId = db.transaction(() => {
+      const info = db.prepare(`INSERT INTO orders (restaurant_id, customer_id, order_type, status, total_cents, delivery_address, notes, scheduled_for) VALUES (1, ?, ?, 'nuovo', ?, ?, ?, ?)`).run(customer_id || null, order_type, total_cents, delivery_address || null, notes || null, scheduled_for);
+      const insertItem = db.prepare(`INSERT INTO order_items (restaurant_id, order_id, menu_item_id, quantity, unit_price_cents, notes) VALUES (1, ?, ?, ?, ?, ?)`);
+      const insertModifier = db.prepare(`INSERT INTO order_item_modifiers (restaurant_id, order_item_id, ingredient_id, action, price_adjustment_cents) VALUES (1, ?, ?, ?, ?)`);
+      const getRecipe = db.prepare(`SELECT ingredient_id, quantity FROM recipe_items WHERE menu_item_id = ?`);
+      const updateStock = db.prepare(`UPDATE ingredients SET stock_quantity = MAX(0, stock_quantity - ?) WHERE id = ?`);
+      for (const r of righePronte) {
+        const itemInfo = insertItem.run(info.lastInsertRowid, r.menu_item_id, r.quantity, r.unit_price_cents, r.notes);
+        for (const mod of r.modifiers) insertModifier.run(itemInfo.lastInsertRowid, mod.ingredient_id, mod.action, mod.price_adjustment_cents);
+        const recipe = getRecipe.all(r.menu_item_id);
+        for (const ing of recipe) {
+          let deductQty = ing.quantity * r.quantity;
+          const modsForIng = r.modifiers.filter(m => m.ingredient_id === ing.ingredient_id);
+          for (const m of modsForIng) { if (m.action === 'add') deductQty += 50 * r.quantity; if (m.action === 'remove') deductQty -= ing.quantity * r.quantity; }
+          if (deductQty > 0) updateStock.run(deductQty, ing.ingredient_id);
+        }
+      }
+      return info.lastInsertRowid;
+    })();
+    res.status(201).json(getOrderDetails(orderId));
+  } catch (err) { console.error(err); res.status(500).json({ error: 'Errore ordine.' }); }
+});
+
+app.get('/api/orders', (req, res) => { const status = req.query.status || null; const limit = Math.min(parseInt(req.query.limit, 10) || 50, 200); const ordini = db.prepare(`SELECT o.*, c.name AS customer_name, d.name AS driver_name FROM orders o LEFT JOIN customers c ON c.id = o.customer_id LEFT JOIN drivers d ON d.id = o.driver_id WHERE o.restaurant_id = 1 AND (? IS NULL OR o.status = ?) ORDER BY o.created_at DESC LIMIT ?`).all(status, status, limit); for (const o of ordini) o.items = db.prepare(`SELECT oi.*, mi.name AS menu_item_name FROM order_items oi JOIN menu_items mi ON mi.id = oi.menu_item_id WHERE oi.order_id = ?`).all(o.id); res.json(ordini); });
+app.get('/api/orders/:id', (req, res) => { const ordine = getOrderDetails(parseInt(req.params.id, 10)); if (!ordine) return res.status(404).json({ error: 'Non trovato.' }); res.json(ordine); });
+app.patch('/api/orders/:id/status', (req, res) => { db.prepare(`UPDATE orders SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(req.body.status, parseInt(req.params.id, 10)); res.json({ success: true }); });
+app.patch('/api/orders/:id/driver', (req, res) => { db.prepare(`UPDATE orders SET driver_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(req.body.driver_id, parseInt(req.params.id, 10)); res.json({ success: true }); });
+
+app.get('/api/kitchen/orders', (req, res) => { const orders = db.prepare(`SELECT o.*, c.name AS customer_name FROM orders o LEFT JOIN customers c ON c.id = o.customer_id WHERE o.restaurant_id = 1 AND o.status IN ('nuovo', 'in_preparazione', 'pronto') ORDER BY COALESCE(o.scheduled_for, o.created_at) ASC`).all(); for (const o of orders) { o.items = db.prepare(`SELECT oi.id, mi.name AS menu_item_name, oi.quantity, oi.notes FROM order_items oi JOIN menu_items mi ON mi.id = oi.menu_item_id WHERE oi.order_id = ?`).all(o.id); const getMods = db.prepare(`SELECT m.action, i.name AS ingredient_name FROM order_item_modifiers m JOIN ingredients i ON i.id = m.ingredient_id WHERE m.order_item_id = ?`); for (const item of o.items) item.modifiers = getMods.all(item.id); } res.json(orders); });
+
+app.get('/api/driver/orders', requireRole(['fattorino']), (req, res) => { const driverId = req.session.driverId; if (!driverId) return res.json([]); const orders = db.prepare(`SELECT * FROM orders WHERE restaurant_id = 1 AND driver_id = ? AND status IN ('pronto', 'in_consegna') ORDER BY COALESCE(scheduled_for, created_at) ASC`).all(driverId); for (const o of orders) { o.items = db.prepare(`SELECT oi.id, mi.name AS menu_item_name, oi.quantity, oi.notes FROM order_items oi JOIN menu_items mi ON mi.id = oi.menu_item_id WHERE oi.order_id = ?`).all(o.id); } res.json(orders); });
+app.patch('/api/driver/orders/:id/status', requireRole(['fattorino']), (req, res) => { const id = parseInt(req.params.id, 10); const driverId = req.session.driverId; const order = db.prepare(`SELECT id FROM orders WHERE id = ? AND driver_id = ?`).get(id, driverId); if (!order) return res.status(403).json({ error: 'Non autorizzato.' }); db.prepare(`UPDATE orders SET status = 'completato', updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(id); res.json({ success: true }); });
+
+app.get('/api/reports/sales', requireRole(['admin']), (req, res) => {
+  try {
+    const date = req.query.date || new Date().toISOString().split('T')[0];
+    const orders = db.prepare(`SELECT id, total_cents FROM orders WHERE restaurant_id = 1 AND date(created_at) = ? AND status != 'annullato'`).all(date);
+    let totalRevenue = 0; let totalFoodCost = 0;
+    const getOrderItems = db.prepare(`SELECT id, menu_item_id, quantity FROM order_items WHERE order_id = ?`);
+    const getRecipe = db.prepare(`SELECT ingredient_id, quantity FROM recipe_items WHERE menu_item_id = ?`);
+    const getIngredientCost = db.prepare(`SELECT cost_per_unit_cents FROM ingredients WHERE id = ?`);
+    const getModifiers = db.prepare(`SELECT ingredient_id, action FROM order_item_modifiers WHERE order_item_id = ?`);
+    for (const order of orders) {
+      totalRevenue += order.total_cents;
+      const items = getOrderItems.all(order.id);
+      for (const item of items) {
+        const recipe = getRecipe.all(item.menu_item_id);
+        const modifiers = getModifiers.all(item.id);
+        for (const ing of recipe) {
+          const ingredientData = getIngredientCost.get(ing.ingredient_id); if (!ingredientData) continue;
+          let costForThisItem = (ing.quantity / 1000) * ingredientData.cost_per_unit_cents;
+          const modForIng = modifiers.find(m => m.ingredient_id === ing.ingredient_id);
+          if (modForIng) { if (modForIng.action === 'remove') costForThisItem = 0; else if (modForIng.action === 'add') costForThisItem += (50 / 1000) * ingredientData.cost_per_unit_cents; }
+          totalFoodCost += costForThisItem * item.quantity;
+        }
+        for (const mod of modifiers) {
+          if (mod.action === 'add' && !recipe.some(r => r.ingredient_id === mod.ingredient_id)) {
+            const ingredientData = getIngredientCost.get(mod.ingredient_id);
+            if (ingredientData) totalFoodCost += ((50 / 1000) * ingredientData.cost_per_unit_cents) * item.quantity;
+          }
+        }
+      }
+    }
+    const grossMargin = totalRevenue - totalFoodCost;
+    const marginPercent = totalRevenue > 0 ? Math.round((grossMargin / totalRevenue) * 100) : 0;
+    const topItems = db.prepare(`SELECT mi.name, SUM(oi.quantity) AS total_qty, SUM(oi.quantity * oi.unit_price_cents) AS total_revenue_cents FROM order_items oi JOIN orders o ON o.id = oi.order_id JOIN menu_items mi ON mi.id = oi.menu_item_id WHERE o.restaurant_id = 1 AND date(o.created_at) = ? AND o.status != 'annullato' GROUP BY mi.id ORDER BY total_qty DESC LIMIT 5`).all(date);
+    const byType = db.prepare(`SELECT order_type, COUNT(*) AS count, SUM(total_cents) AS revenue_cents FROM orders WHERE restaurant_id = 1 AND date(created_at) = ? AND status != 'annullato' GROUP BY order_type`).all(date);
+    res.json({ date, summary: { order_count: orders.length, total_revenue_cents: totalRevenue, total_food_cost_cents: Math.round(totalFoodCost), gross_margin_cents: Math.round(grossMargin), margin_percent: marginPercent }, top_items: topItems, by_type: byType });
+  } catch (err) { res.status(500).json({ error: 'Errore.' }); }
+});
+
+// ============================================================
+// EXPORT CSV
+// ============================================================
+
+app.get('/api/export/orders.csv', requireRole(['admin']), (req, res) => {
+  try {
+    const date = req.query.date || null;
+    let query = `SELECT o.id, o.created_at, o.scheduled_for, o.order_type, o.status, o.total_cents, c.name AS customer_name, c.phone AS customer_phone, o.delivery_address, d.name AS driver_name, o.notes FROM orders o LEFT JOIN customers c ON c.id = o.customer_id LEFT JOIN drivers d ON d.id = o.driver_id WHERE o.restaurant_id = 1`;
+    const params = [];
+    if (date) { query += ` AND date(o.created_at) = ?`; params.push(date); }
+    query += ` ORDER BY o.created_at DESC`;
+    const orders = db.prepare(query).all(...params);
+
+    const getItems = db.prepare(`SELECT oi.quantity, mi.name, oi.notes FROM order_items oi JOIN menu_items mi ON mi.id = oi.menu_item_id WHERE oi.order_id = ?`);
+
+    let csv = 'ID Ordine;Data;Ora;Orario Richiesto;Tipo;Stato;Cliente;Telefono;Indirizzo;Fattorino;Totale (€);Piatti;Note\n';
+    const sep = ';';
+    for (const o of orders) {
+      const items = getItems.all(o.id);
+      const itemsStr = items.map(i => `${i.quantity}x ${i.name}${i.notes ? ' (' + i.notes + ')' : ''}`).join(' | ');
+      const dateObj = new Date(o.created_at);
+      const dataStr = dateObj.toLocaleDateString('it-IT');
+      const oraStr = dateObj.toLocaleTimeString('it-IT', {hour:'2-digit', minute:'2-digit'});
+      const schedStr = o.scheduled_for ? o.scheduled_for.substring(11, 16) : '';
+      const totStr = (o.total_cents / 100).toFixed(2).replace('.', ',');
+      const row = [o.id, dataStr, oraStr, schedStr, o.order_type, o.status, (o.customer_name || '').replace(/;/g, ','), o.customer_phone || '', (o.delivery_address || '').replace(/;/g, ','), o.driver_name || '', totStr, itemsStr.replace(/;/g, ','), (o.notes || '').replace(/;/g, ',').replace(/\n/g, ' ')];
+      csv += row.join(sep) + '\n';
+    }
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="ordini_${date || 'tutti'}.csv"`);
+    res.send('\uFEFF' + csv);
+  } catch(err) { res.status(500).json({ error: 'Errore esportazione ordini.' }); }
+});
+
+app.get('/api/export/reports.csv', requireRole(['admin']), (req, res) => {
+  try {
+    const query = `SELECT date(o.created_at) as data, COUNT(o.id) as ordini, SUM(o.total_cents) as totale_cents FROM orders o WHERE o.restaurant_id = 1 AND o.status != 'annullato' GROUP BY date(o.created_at) ORDER BY data DESC LIMIT 31`;
+    const rows = db.prepare(query).all();
+    
+    const getOrdersForDate = db.prepare(`SELECT id FROM orders WHERE restaurant_id = 1 AND date(created_at) = ? AND status != 'annullato'`);
+    const getOrderItems = db.prepare(`SELECT id, menu_item_id, quantity FROM order_items WHERE order_id = ?`);
+    const getRecipe = db.prepare(`SELECT ingredient_id, quantity FROM recipe_items WHERE menu_item_id = ?`);
+    const getIngredientCost = db.prepare(`SELECT cost_per_unit_cents FROM ingredients WHERE id = ?`);
+    const getModifiers = db.prepare(`SELECT ingredient_id, action FROM order_item_modifiers WHERE order_item_id = ?`);
+
+    const sep = ';';
+    let csv = 'Data;Numero Ordini;Incasso Totale (€);Costo Cibo (€);Margine Lordo (€)\n';
+    
+    for (const r of rows) {
+      const [y, m, d] = r.data.split('-');
+      const dataIt = `${d}/${m}/${y}`;
+      const tot = (r.totale_cents / 100).toFixed(2).replace('.', ',');
+      
+      let totalFoodCost = 0;
+      const orders = getOrdersForDate.all(r.data);
+      for (const order of orders) {
+        const items = getOrderItems.all(order.id);
+        for (const item of items) {
+          const recipe = getRecipe.all(item.menu_item_id);
+          const modifiers = getModifiers.all(item.id);
+          for (const ing of recipe) {
+            const ingData = getIngredientCost.get(ing.ingredient_id);
+            if (!ingData) continue;
+            let c = (ing.quantity / 1000) * ingData.cost_per_unit_cents;
+            const mod = modifiers.find(m => m.ingredient_id === ing.ingredient_id);
+            if (mod) { if (mod.action === 'remove') c = 0; else if (mod.action === 'add') c += (50 / 1000) * ingData.cost_per_unit_cents; }
+            totalFoodCost += c * item.quantity;
+          }
+          for (const mod of modifiers) {
+            if (mod.action === 'add' && !recipe.some(rx => rx.ingredient_id === mod.ingredient_id)) {
+              const ingData = getIngredientCost.get(mod.ingredient_id);
+              if (ingData) totalFoodCost += ((50 / 1000) * ingData.cost_per_unit_cents) * item.quantity;
+            }
+          }
+        }
+      }
+      
+      const fc = (totalFoodCost / 100).toFixed(2).replace('.', ',');
+      const marg = ((r.totale_cents - totalFoodCost) / 100).toFixed(2).replace('.', ',');
+      csv += [dataIt, r.ordini, tot, fc, marg].join(sep) + '\n';
+    }
+    
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="report_vendite.csv"');
+    res.send('\uFEFF' + csv);
+  } catch(err) { res.status(500).json({ error: 'Errore esportazione report.' }); }
+});
+
+
+// ============================================================
+// CASSA — pagamenti e turni
+// ============================================================
+
+app.get('/api/cassa/orders', requireRole(['admin', 'cassa']), (req, res) => {
+  const orders = db.prepare(`
+    SELECT o.*, c.name AS customer_name
+    FROM orders o
+    LEFT JOIN customers c ON c.id = o.customer_id
+    WHERE o.restaurant_id = 1
+      AND o.status != 'annullato'
+      AND o.payment_status IN ('non_pagato', 'pagato')
+    ORDER BY o.created_at DESC
+    LIMIT 100
+  `).all();
+  for (const o of orders) {
+    o.items = db.prepare(`
+      SELECT oi.id, oi.quantity, oi.unit_price_cents, mi.name AS menu_item_name
+      FROM order_items oi
+      JOIN menu_items mi ON mi.id = oi.menu_item_id
+      WHERE oi.order_id = ?
+    `).all(o.id);
+  }
+  res.json(orders);
+});
+
+app.get('/api/cassa/shift', requireRole(['admin', 'cassa']), (req, res) => {
+  const shift = db.prepare(`
+    SELECT * FROM cash_shifts
+    WHERE restaurant_id = 1 AND status = 'aperto'
+    ORDER BY opened_at DESC LIMIT 1
+  `).get();
+  if (!shift) return res.json(null);
+  const totals = db.prepare(`
+    SELECT
+      COALESCE(SUM(amount_cents), 0) AS total,
+      COALESCE(SUM(CASE WHEN method = 'contanti' THEN amount_cents ELSE 0 END), 0) AS contanti
+    FROM payments WHERE shift_id = ?
+  `).get(shift.id);
+  shift.total_incassato_cents = totals.total;
+  shift.totale_contanti_cents = totals.contanti;
+  res.json(shift);
+});
+
+app.post('/api/cassa/shift/open', requireRole(['admin', 'cassa']), (req, res) => {
+  const existing = db.prepare(`SELECT id FROM cash_shifts WHERE restaurant_id = 1 AND status = 'aperto'`).get();
+  if (existing) return res.status(400).json({ error: "C'e gia un turno aperto. Chiudilo prima." });
+  const float = parseInt(req.body.opening_float_cents, 10) || 0;
+  const i = db.prepare(`
+    INSERT INTO cash_shifts (restaurant_id, opened_by_user_id, opening_float_cents, status)
+    VALUES (1, ?, ?, 'aperto')
+  `).run(req.session.userId, float);
+  res.json(db.prepare('SELECT * FROM cash_shifts WHERE id = ?').get(i.lastInsertRowid));
+});
+
+app.post('/api/cassa/shift/close', requireRole(['admin', 'cassa']), (req, res) => {
+  const shift = db.prepare(`SELECT * FROM cash_shifts WHERE restaurant_id = 1 AND status = 'aperto' ORDER BY opened_at DESC LIMIT 1`).get();
+  if (!shift) return res.status(400).json({ error: 'Nessun turno aperto da chiudere.' });
+  const totals = db.prepare(`
+    SELECT
+      COALESCE(SUM(amount_cents), 0) AS total,
+      COALESCE(SUM(CASE WHEN method = 'contanti' THEN amount_cents ELSE 0 END), 0) AS contanti
+    FROM payments WHERE shift_id = ?
+  `).get(shift.id);
+  const expected = shift.opening_float_cents + totals.contanti;
+  const declared = parseInt(req.body.declared_cash_cents, 10);
+  if (isNaN(declared)) return res.status(400).json({ error: 'Importo dichiarato non valido.' });
+  const diff = declared - expected;
+  db.prepare(`
+    UPDATE cash_shifts
+    SET closed_at = datetime('now'), declared_cash_cents = ?, expected_cash_cents = ?, difference_cents = ?, status = 'chiuso'
+    WHERE id = ?
+  `).run(declared, expected, diff, shift.id);
+  res.json({ success: true, difference_cents: diff, expected_cents: expected, declared_cents: declared });
+});
+
+app.post('/api/cassa/pay/:orderId', requireRole(['admin', 'cassa']), (req, res) => {
+  const orderId = parseInt(req.params.orderId, 10);
+  const method = req.body.method;
+  if (!['contanti', 'carta', 'satispay', 'altro'].includes(method)) {
+    return res.status(400).json({ error: 'Metodo di pagamento non valido.' });
+  }
+  const order = db.prepare(`SELECT * FROM orders WHERE id = ? AND restaurant_id = 1`).get(orderId);
+  if (!order) return res.status(404).json({ error: 'Ordine non trovato.' });
+  if (order.payment_status === 'pagato') return res.status(400).json({ error: 'Ordine gia pagato.' });
+  const shift = db.prepare(`SELECT id FROM cash_shifts WHERE restaurant_id = 1 AND status = 'aperto'`).get();
+  if (!shift) return res.status(400).json({ error: 'Nessun turno di cassa aperto.' });
+  db.transaction(() => {
+    db.prepare(`
+      INSERT INTO payments (restaurant_id, order_id, amount_cents, method, cashier_user_id, shift_id)
+      VALUES (1, ?, ?, ?, ?, ?)
+    `).run(orderId, order.total_cents, method, req.session.userId, shift.id);
+    db.prepare(`UPDATE orders SET payment_status = 'pagato', updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(orderId);
+  })();
+  res.json({ success: true });
+});
+
+
+
+// ============================================================
+// REPORT PAGAMENTI + EXPORT CSV PAGAMENTI
+// ============================================================
+
+app.get('/api/reports/payments', requireRole(['admin', 'cassa']), (req, res) => {
+  const date = req.query.date || new Date().toISOString().slice(0, 10);
+  const payments = db.prepare(`
+    SELECT p.*, u.name AS cashier_name, c.name AS customer_name
+    FROM payments p
+    LEFT JOIN users u ON u.id = p.cashier_user_id
+    LEFT JOIN orders o ON o.id = p.order_id
+    LEFT JOIN customers c ON c.id = o.customer_id
+    WHERE p.restaurant_id = 1 AND date(p.paid_at) = date(?)
+    ORDER BY p.paid_at DESC
+  `).all(date);
+  const summary = {
+    total_cents: 0, count: 0,
+    by_method: {
+      contanti: { amount: 0, count: 0 },
+      carta: { amount: 0, count: 0 },
+      satispay: { amount: 0, count: 0 },
+      altro: { amount: 0, count: 0 }
+    }
+  };
+  const byCashier = {};
+  for (const p of payments) {
+    summary.total_cents += p.amount_cents;
+    summary.count += 1;
+    if (summary.by_method[p.method]) {
+      summary.by_method[p.method].amount += p.amount_cents;
+      summary.by_method[p.method].count += 1;
+    }
+    const k = p.cashier_name || 'Sconosciuto';
+    if (!byCashier[k]) byCashier[k] = { name: k, total_cents: 0, count: 0 };
+    byCashier[k].total_cents += p.amount_cents;
+    byCashier[k].count += 1;
+  }
+  const shifts = db.prepare(`
+    SELECT * FROM cash_shifts
+    WHERE restaurant_id = 1 AND date(opened_at) = date(?)
+    ORDER BY opened_at
+  `).all(date);
+  res.json({ date, summary, by_cashier: Object.values(byCashier), shifts });
+});
+
+app.get('/api/export/payments.csv', requireRole(['admin']), (req, res) => {
+  const from = req.query.from || req.query.date || new Date().toISOString().slice(0, 10);
+  const to = req.query.to || from;
+  const rows = db.prepare(`
+    SELECT p.id, p.paid_at, p.amount_cents, p.method,
+           o.id AS order_id, c.name AS customer_name,
+           u.name AS cashier_name, s.id AS shift_id
+    FROM payments p
+    LEFT JOIN orders o ON o.id = p.order_id
+    LEFT JOIN customers c ON c.id = o.customer_id
+    LEFT JOIN users u ON u.id = p.cashier_user_id
+    LEFT JOIN cash_shifts s ON s.id = p.shift_id
+    WHERE p.restaurant_id = 1 AND date(p.paid_at) BETWEEN date(?) AND date(?)
+    ORDER BY p.paid_at
+  `).all(from, to);
+  const sep = ';';
+  const esc = (v) => {
+    if (v == null) return '';
+    const s = String(v);
+    return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  let csv = ['Data', 'Ora', 'Ordine', 'Cliente', 'Importo (EUR)', 'Metodo', 'Cassiere', 'Turno'].join(sep) + '\n';
+  for (const r of rows) {
+    const d = new Date(r.paid_at);
+    const dataStr = d.toLocaleDateString('it-IT');
+    const oraStr = d.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
+    const importo = (r.amount_cents / 100).toFixed(2).replace('.', ',');
+    csv += [
+      dataStr, oraStr, r.order_id, esc(r.customer_name || 'Occasionale'),
+      importo, r.method, esc(r.cashier_name || ''), r.shift_id || ''
+    ].join(sep) + '\n';
+  }
+  const filename = `pagamenti_${from}${from === to ? '' : '_' + to}.csv`;
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  res.send('\uFEFF' + csv);
+});
+
+
+
+// ============================================================
+// RIMBORSI
+// ============================================================
+
+app.post('/api/cassa/refund/:orderId', requireRole(['admin', 'cassa']), (req, res) => {
+  const orderId = parseInt(req.params.orderId, 10);
+  const reason = (req.body.reason || '').trim().slice(0, 200) || null;
+
+  const order = db.prepare(`SELECT * FROM orders WHERE id = ? AND restaurant_id = 1`).get(orderId);
+  if (!order) return res.status(404).json({ error: 'Ordine non trovato.' });
+  if (order.payment_status === 'rimborsato') return res.status(400).json({ error: 'Ordine gia rimborsato.' });
+  if (order.payment_status !== 'pagato') return res.status(400).json({ error: 'Ordine non pagato: non posso rimborsare.' });
+
+  const shift = db.prepare(`SELECT id FROM cash_shifts WHERE restaurant_id = 1 AND status = 'aperto'`).get();
+  if (!shift) return res.status(400).json({ error: 'Nessun turno di cassa aperto.' });
+
+  const originalPayment = db.prepare(`
+    SELECT * FROM payments WHERE order_id = ? AND amount_cents > 0 ORDER BY paid_at DESC LIMIT 1
+  `).get(orderId);
+  if (!originalPayment) return res.status(400).json({ error: 'Pagamento originale non trovato.' });
+
+  db.transaction(() => {
+    db.prepare(`
+      INSERT INTO payments (restaurant_id, order_id, amount_cents, method, cashier_user_id, shift_id, notes)
+      VALUES (1, ?, ?, ?, ?, ?, ?)
+    `).run(
+      orderId,
+      -Math.abs(originalPayment.amount_cents),
+      originalPayment.method,
+      req.session.userId,
+      shift.id,
+      reason ? 'RIMBORSO: ' + reason : 'RIMBORSO'
+    );
+    db.prepare(`UPDATE orders SET payment_status = 'rimborsato', updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(orderId);
+  })();
+
+  res.json({ success: true, refunded_cents: Math.abs(originalPayment.amount_cents), method: originalPayment.method });
+});
+
+
+
+// ============================================================
+// HARDENING — log, annullamento, report fuso orario
+// ============================================================
+const { log: writeLog } = require('./lib-helpers');
+
+// Route: log applicativo (solo admin)
+app.get('/api/admin/logs', requireRole(['admin']), (req, res) => {
+  const limit = Math.min(parseInt(req.query.limit, 10) || 100, 500);
+  const category = req.query.category || null;
+  const logs = db.prepare(`
+    SELECT * FROM app_logs
+    WHERE restaurant_id = 1 AND (? IS NULL OR category = ?)
+    ORDER BY created_at DESC LIMIT ?
+  `).all(category, category, limit);
+  res.json(logs);
+});
+
+// Route: annullamento ordine
+app.post('/api/orders/:id/cancel', requireRole(['admin', 'cassa']), (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const reason = (req.body.reason || '').trim().slice(0, 200) || null;
+  const order = db.prepare(`SELECT * FROM orders WHERE id = ? AND restaurant_id = 1`).get(id);
+  if (!order) return res.status(404).json({ error: 'Ordine non trovato.' });
+  if (order.status === 'annullato') return res.status(400).json({ error: 'Ordine gia annullato.' });
+  if (order.payment_status === 'pagato') return res.status(400).json({ error: 'Ordine pagato: fai prima un rimborso dalla Cassa.' });
+  db.prepare(`UPDATE orders SET status = 'annullato', annullato_at = datetime('now'), annullato_motivo = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(reason, id);
+  writeLog(db, 'info', 'ordine', `Ordine #${id} annullato`, { reason });
+  res.json({ success: true });
+});
+
+// Route: report vendite con fuso orario corretto (Italia)
+app.get('/api/reports/sales-tz', requireRole(['admin']), (req, res) => {
+  const date = req.query.date || new Date().toISOString().slice(0, 10);
+  const month = parseInt(date.substring(5, 7), 10);
+  const offsetHours = (month >= 4 && month <= 10) ? 2 : 1;
+  const orders = db.prepare(`
+    SELECT o.*, c.name AS customer_name
+    FROM orders o
+    LEFT JOIN customers c ON c.id = o.customer_id
+    WHERE o.restaurant_id = 1
+      AND o.status != 'annullato'
+      AND date(datetime(o.created_at, '+${offsetHours} hours')) = date(?)
+  `).all(date);
+  for (const o of orders) {
+    o.items = db.prepare(`SELECT oi.*, mi.name AS menu_item_name FROM order_items oi JOIN menu_items mi ON mi.id = oi.menu_item_id WHERE oi.order_id = ?`).all(o.id);
+  }
+  const total_revenue_cents = orders.reduce((s, o) => s + o.total_cents, 0);
+  res.json({ date, offset_hours: offsetHours, order_count: orders.length, total_revenue_cents, orders });
+});
+
+
+app.listen(PORT, () => console.log(`\n🍕 Server in ascolto su http://localhost:${PORT}\n`));
