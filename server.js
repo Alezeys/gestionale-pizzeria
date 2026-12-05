@@ -164,8 +164,8 @@ app.patch('/api/menu/:id/availability', (req, res) => { db.prepare(`UPDATE menu_
 app.delete('/api/menu/:id', requireRole(['admin']), (req, res) => { try { db.prepare(`DELETE FROM menu_items WHERE id = ?`).run(parseInt(req.params.id, 10)); res.json({ success: true }); } catch(e) { res.status(409).json({ error: 'Piatto ordinato, non eliminabile.' }); } });
 
 app.get('/api/ingredients', (req, res) => { res.json(db.prepare(`SELECT * FROM ingredients WHERE restaurant_id = 1 ORDER BY name`).all()); });
-app.post('/api/ingredients', requireRole(['admin']), (req, res) => { const i = db.prepare(`INSERT INTO ingredients (restaurant_id, name, unit, cost_per_unit_cents, low_stock_threshold) VALUES (1, ?, ?, ?, ?)`).run(req.body.name.trim(), req.body.unit || 'g', Math.round(req.body.cost_per_unit_cents), Math.round(req.body.low_stock_threshold) || 1000); res.status(201).json(db.prepare('SELECT * FROM ingredients WHERE id = ?').get(i.lastInsertRowid)); });
-app.put('/api/ingredients/:id', requireRole(['admin']), (req, res) => { db.prepare(`UPDATE ingredients SET name = ?, unit = ?, cost_per_unit_cents = ?, low_stock_threshold = ? WHERE id = ?`).run(req.body.name.trim(), req.body.unit, Math.round(req.body.cost_per_unit_cents), Math.round(req.body.low_stock_threshold) || 1000, parseInt(req.params.id, 10)); res.json({ success: true }); });
+app.post('/api/ingredients', requireRole(['admin']), (req, res) => { const yp = Math.round(req.body.yield_percent); const y = (yp >= 1 && yp <= 100) ? yp : 100; const i = db.prepare(`INSERT INTO ingredients (restaurant_id, name, unit, cost_per_unit_cents, low_stock_threshold, yield_percent) VALUES (1, ?, ?, ?, ?, ?)`).run(req.body.name.trim(), req.body.unit || 'g', Math.round(req.body.cost_per_unit_cents), Math.round(req.body.low_stock_threshold) || 1000, y); res.status(201).json(db.prepare('SELECT * FROM ingredients WHERE id = ?').get(i.lastInsertRowid)); });
+app.put('/api/ingredients/:id', requireRole(['admin']), (req, res) => { const yp = Math.round(req.body.yield_percent); const y = (yp >= 1 && yp <= 100) ? yp : 100; db.prepare(`UPDATE ingredients SET name = ?, unit = ?, cost_per_unit_cents = ?, low_stock_threshold = ?, yield_percent = ? WHERE id = ?`).run(req.body.name.trim(), req.body.unit, Math.round(req.body.cost_per_unit_cents), Math.round(req.body.low_stock_threshold) || 1000, y, parseInt(req.params.id, 10)); res.json({ success: true }); });
 app.delete('/api/ingredients/:id', requireRole(['admin']), (req, res) => { try { db.prepare('DELETE FROM ingredients WHERE id = ?').run(parseInt(req.params.id, 10)); res.json({ success: true }); } catch (e) { res.status(409).json({ error: 'In uso.' }); } });
 app.post('/api/ingredients/:id/stock', requireRole(['admin']), (req, res) => { const id = parseInt(req.params.id, 10); const { quantity } = req.body; if (!quantity || isNaN(quantity)) return res.status(400).json({ error: 'Quantità non valida.' }); db.prepare(`UPDATE ingredients SET stock_quantity = stock_quantity + ? WHERE id = ?`).run(parseInt(quantity, 10), id); res.json({ success: true }); });
 
@@ -217,10 +217,13 @@ app.post('/api/orders', requireRole(['admin', 'cassa']), (req, res) => {
         for (const mod of r.modifiers) insertModifier.run(itemInfo.lastInsertRowid, mod.ingredient_id, mod.action, mod.price_adjustment_cents);
         const recipe = getRecipe.all(r.menu_item_id);
         for (const ing of recipe) {
-          let deductQty = ing.quantity * r.quantity;
+          const ingRow = db.prepare('SELECT yield_percent FROM ingredients WHERE id = ?').get(ing.ingredient_id);
+          const yp = (ingRow && ingRow.yield_percent) || 100;
+          const ratio = 100 / yp;
+          let deductQty = ing.quantity * ratio * r.quantity;
           const modsForIng = r.modifiers.filter(m => m.ingredient_id === ing.ingredient_id);
-          for (const m of modsForIng) { if (m.action === 'add') deductQty += 50 * r.quantity; if (m.action === 'remove') deductQty -= ing.quantity * r.quantity; }
-          if (deductQty > 0) updateStock.run(deductQty, ing.ingredient_id);
+          for (const m of modsForIng) { if (m.action === 'add') deductQty += 50 * ratio * r.quantity; if (m.action === 'remove') deductQty -= ing.quantity * ratio * r.quantity; }
+          if (deductQty > 0) updateStock.run(Math.round(deductQty), ing.ingredient_id);
         }
       }
       return info.lastInsertRowid;
@@ -246,7 +249,7 @@ app.get('/api/reports/sales', requireRole(['admin']), (req, res) => {
     let totalRevenue = 0; let totalFoodCost = 0;
     const getOrderItems = db.prepare(`SELECT id, menu_item_id, quantity FROM order_items WHERE order_id = ?`);
     const getRecipe = db.prepare(`SELECT ingredient_id, quantity FROM recipe_items WHERE menu_item_id = ?`);
-    const getIngredientCost = db.prepare(`SELECT cost_per_unit_cents FROM ingredients WHERE id = ?`);
+    const getIngredientCost = db.prepare(`SELECT cost_per_unit_cents, yield_percent FROM ingredients WHERE id = ?`);
     const getModifiers = db.prepare(`SELECT ingredient_id, action FROM order_item_modifiers WHERE order_item_id = ?`);
     for (const order of orders) {
       totalRevenue += order.total_cents;
@@ -256,9 +259,11 @@ app.get('/api/reports/sales', requireRole(['admin']), (req, res) => {
         const modifiers = getModifiers.all(item.id);
         for (const ing of recipe) {
           const ingredientData = getIngredientCost.get(ing.ingredient_id); if (!ingredientData) continue;
-          let costForThisItem = (ing.quantity / 1000) * ingredientData.cost_per_unit_cents;
+          const yp = ingredientData.yield_percent || 100;
+          const ratio = 100 / yp;
+          let costForThisItem = (ing.quantity / 1000) * ingredientData.cost_per_unit_cents * ratio;
           const modForIng = modifiers.find(m => m.ingredient_id === ing.ingredient_id);
-          if (modForIng) { if (modForIng.action === 'remove') costForThisItem = 0; else if (modForIng.action === 'add') costForThisItem += (50 / 1000) * ingredientData.cost_per_unit_cents; }
+          if (modForIng) { if (modForIng.action === 'remove') costForThisItem = 0; else if (modForIng.action === 'add') costForThisItem += (50 / 1000) * ingredientData.cost_per_unit_cents * ratio; }
           totalFoodCost += costForThisItem * item.quantity;
         }
         for (const mod of modifiers) {
