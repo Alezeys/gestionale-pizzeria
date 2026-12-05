@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Magazzino</title>
+  <link rel="stylesheet" href="/css/style.css">
+  <style>
+    .table-row { display: grid; grid-template-columns: 2fr 1fr 1fr 1fr auto; gap: 0.5rem; align-items: center; padding: 0.6rem 0; border-bottom: 1px solid var(--colore-bordo); }
+    @media (max-width: 900px) { .table-row { grid-template-columns: 1fr; gap: 0.2rem; padding: 1rem 0; } }
+    .table-header { font-weight: 700; color: var(--colore-principale); border-bottom: 2px solid var(--colore-principale); margin-bottom: 0.5rem; }
+    .low-stock { color: #d32f2f; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <header>
+    <nav class="back-bar"><a href="/">← Home</a></nav>
+    <h1>📦 Magazzino</h1>
+    <p class="subtitle">Gestisci ingredienti, costi e scorte</p>
+  </header>
+
+  <main>
+    <div id="message-box"></div>
+
+    <div class="section">
+      <h2 id="form-title">➕ Aggiungi un ingrediente</h2>
+      <form id="ingredient-form">
+        <input type="hidden" id="ing-id">
+        <div class="form-group">
+          <label for="ing-name">Nome *</label>
+          <input type="text" id="ing-name" required placeholder="es. Mozzarella">
+        </div>
+        <div class="form-group">
+          <label for="ing-unit">Unità di misura *</label>
+          <select id="ing-unit" style="width:100%; padding:0.55rem; border:1px solid var(--colore-bordo); border-radius:var(--raggio); font-size:1rem;">
+            <option value="g">Grammi (g) - es. farina, mozzarella</option>
+            <option value="ml">Millilitri (ml) - es. olio, salsa</option>
+            <option value="pz">Pezzi (pz) - es. uova, lattine</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="ing-cost">Costo per 1 kg / 1 Litro / 1 pezzo (€) *</label>
+          <input type="text" id="ing-cost" required inputmode="decimal" placeholder="es. 5,50">
+        </div>
+        <div class="form-group">
+          <label for="ing-stock">Scorta attuale (in kg, litri o pezzi)</label>
+          <input type="text" id="ing-stock" inputmode="decimal" placeholder="es. 5 (per 5 kg)">
+        </div>
+        <div class="form-group">
+          <label for="ing-threshold">Soglia di allarme scorte (in kg, litri o pezzi)</label>
+          <input type="text" id="ing-threshold" inputmode="decimal" placeholder="es. 1 (per 1 kg)">
+        </div>
+        <button type="submit" id="submit-btn">Aggiungi ingrediente</button>
+        <button type="button" id="cancel-btn" style="display:none; background:#999;">Annulla modifica</button>
+      </form>
+    </div>
+
+    <div class="section">
+      <h2>Lista Ingredienti</h2>
+      <div class="table-header table-row">
+        <span>Nome</span><span>Costo / unità</span><span>Unità</span><span>Scorta</span><span>Azioni</span>
+      </div>
+      <div id="ingredients-list"><p style="color:#666;">Caricamento...</p></div>
+    </div>
+  </main>
+
+  <script src="/js/common.js"></script>
+  <script src="/js/warehouse.js"></script>
+</body>
+</html>

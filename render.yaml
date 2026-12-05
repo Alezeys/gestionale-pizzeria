@@ -1,0 +1,20 @@
+# render.yaml — Configurazione deployment Render
+# Quando collegherai il repo a Render, questo file dice a Render cosa fare.
+services:
+  - type: web
+    name: gestionale-pizzeria
+    runtime: node
+    plan: starter          # starter = 7$/mese, no sleep, disco persistente
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: SESSION_SECRET
+        generateValue: true   # Render genera automaticamente
+      - key: DB_PATH
+        value: /data/pizzeria.db
+    disk:
+      name: pizzeria-data
+      mountPath: /data
+      sizeGB: 1

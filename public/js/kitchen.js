@@ -1,0 +1,113 @@
+let settings = {};
+let refreshInterval;
+let lastNewCount = -1;
+let audioEnabled = true;
+let audioCtx = null;
+let allOrders = [];
+
+async function initKitchen() {
+  settings = await loadAndApplySettings();
+  await loadOrders();
+  refreshInterval = setInterval(loadOrders, 5000);
+  document.addEventListener('click', () => { if (!audioCtx) { try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch(e) {} } }, { once: true });
+}
+
+function playNewOrderSound() {
+  if (!audioEnabled) return;
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    [0, 0.3].forEach(d => { const o = audioCtx.createOscillator(); const g = audioCtx.createGain(); o.connect(g); g.connect(audioCtx.destination); o.frequency.value = 880; o.type = 'sine'; g.gain.setValueAtTime(0.3, audioCtx.currentTime + d); g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + d + 0.2); o.start(audioCtx.currentTime + d); o.stop(audioCtx.currentTime + d + 0.2); });
+  } catch (e) { console.error(e); }
+}
+
+function flashScreen() { document.body.style.transition = 'background 0.4s'; document.body.style.background = '#fff3e0'; setTimeout(() => { document.body.style.background = ''; }, 1000); }
+function toggleAudio() { audioEnabled = !audioEnabled; const b = document.getElementById('audio-toggle'); if (b) b.textContent = audioEnabled ? '🔔 Audio ON' : '🔕 Audio OFF'; }
+
+async function loadOrders() {
+  try {
+    allOrders = await API.get('/api/kitchen/orders');
+    const newCount = allOrders.filter(o => o.status === 'nuovo').length;
+    if (lastNewCount !== -1 && newCount > lastNewCount) { playNewOrderSound(); flashScreen(); }
+    lastNewCount = newCount;
+    document.title = newCount > 0 ? `(${newCount}) 🔴 NUOVI · Cucina` : '🍳 Cucina';
+    renderOrders(allOrders);
+  } catch (err) { console.error(err); }
+}
+
+function renderOrders(orders) {
+  const cNew = document.getElementById('col-new'); const cPrep = document.getElementById('col-preparing'); const cReady = document.getElementById('col-ready');
+  const bySt = { nuovo: [], in_preparazione: [], pronto: [] };
+  for (const o of orders) if (bySt[o.status]) bySt[o.status].push(o);
+  cNew.innerHTML = bySt.nuovo.length === 0 ? '<div class="empty-col">Nessun ordine da preparare</div>' : bySt.nuovo.map(o => renderCard(o)).join('');
+  cPrep.innerHTML = bySt.in_preparazione.length === 0 ? '<div class="empty-col">Nessun ordine in preparazione</div>' : bySt.in_preparazione.map(o => renderCard(o)).join('');
+  cReady.innerHTML = bySt.pronto.length === 0 ? '<div class="empty-col">Nessun ordine pronto</div>' : bySt.pronto.map(o => renderCard(o)).join('');
+}
+
+function scheduledBadge(order) {
+  if (!order.scheduled_for) return '';
+  const dateStr = order.scheduled_for.substring(0, 10); const timeStr = order.scheduled_for.substring(11, 16);
+  const [y, mo, d] = dateStr.split('-').map(Number); const [h, mi] = timeStr.split(':').map(Number);
+  const schedDt = new Date(y, mo - 1, d, h, mi);
+  const now = new Date(); const diffMin = Math.floor((schedDt - now) / 60000);
+  const today = new Date().toISOString().substring(0, 10);
+  let label = timeStr; let bg = '#1976d2';
+  if (dateStr !== today) { label = `${d}/${mo} ${timeStr}`; }
+  else if (diffMin < 0) { label = `${timeStr} (${Math.abs(diffMin)}min fa)`; bg = '#c62828'; }
+  else if (diffMin < 15) { label = `${timeStr} (tra ${diffMin}min)`; bg = '#e65100'; }
+  return `<span style="background:${bg}; color:white; padding:0.15rem 0.4rem; border-radius:4px; font-size:0.75rem; font-weight:700;">⏰ ${label}</span>`;
+}
+
+function renderCard(order) {
+  const t = new Date(order.created_at).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
+  const typeLabel = { asporto: '🏃 Asporto', consegna: '🛵 Consegna', al_tavolo: '🍽️ Al tavolo' }[order.order_type] || order.order_type;
+  let cardCls = ''; let actionBtn = '';
+  if (order.status === 'nuovo') actionBtn = `<button onclick="changeStatus(${order.id}, 'in_preparazione')" style="background: #ff9800;">Inizia preparazione</button>`;
+  else if (order.status === 'in_preparazione') { cardCls = 'preparing'; actionBtn = `<button onclick="changeStatus(${order.id}, 'pronto')" style="background: #2e7d32;">Segna come Pronto</button>`; }
+  else if (order.status === 'pronto') { cardCls = 'ready'; actionBtn = `<button onclick="changeStatus(${order.id}, 'completato')" style="background: #1976d2;">Completato</button>`; }
+  const itemsHtml = order.items.map(i => {
+    let modsHtml = '';
+    if (i.modifiers && i.modifiers.length > 0) modsHtml = '<div style="margin-left:1.5rem; margin-top:0.2rem;">' + i.modifiers.map(m => m.action === 'add' ? `<div style="color:#2e7d32; font-weight:700; font-size:0.9rem;">+ EXTRA ${escapeHtml(m.ingredient_name)}</div>` : m.action === 'remove' ? `<div style="color:#d32f2f; font-weight:700; font-size:0.9rem;">- SENZA ${escapeHtml(m.ingredient_name)}</div>` : '').join('') + '</div>';
+    return `<div class="item-row" style="flex-direction: column; align-items: flex-start; padding: 0.5rem 0; border-bottom: 1px dashed #eee;"><div style="display:flex; justify-content:space-between; width:100%;"><span style="font-size:1rem;"><span class="item-qty">${i.quantity}×</span> ${escapeHtml(i.menu_item_name)}</span>${i.notes ? `<span style="color:#d32f2f; font-size:0.85rem; font-style:italic;">(${escapeHtml(i.notes)})</span>` : ''}</div>${modsHtml}</div>`;
+  }).join('');
+  return `<div class="order-card ${cardCls}">
+    <div class="order-header"><span>Ordine #${order.id} ${scheduledBadge(order)}</span><span>${t}</span></div>
+    <div class="order-meta">${typeLabel} ${order.customer_name ? '· ' + escapeHtml(order.customer_name) : ''}${order.notes ? `<br><strong>Note:</strong> ${escapeHtml(order.notes)}` : ''}</div>
+    <div class="order-items">${itemsHtml}</div>
+    <div class="actions">${actionBtn}<button class="print-btn" onclick="printTicketById(${order.id})" title="Stampa">🖨️</button></div>
+  </div>`;
+}
+
+async function changeStatus(orderId, newStatus) { try { await API.patch(`/api/orders/${orderId}/status`, { status: newStatus }); await loadOrders(); } catch (err) { alert(err.message); } }
+
+const TICKET_CSS = `@page { margin: 8mm; } * { box-sizing: border-box; } body { background: #fff; } .ticket { font-family: 'Courier New', Consolas, monospace; font-size: 13px; max-width: 320px; margin: 0 auto; padding: 8px; color: #000; page-break-after: always; } .ticket:last-child { page-break-after: auto; } .ticket h1 { font-size: 18px; text-align: center; margin: 0 0 6px; border-bottom: 2px solid #000; padding-bottom: 6px; letter-spacing: 1px; } .ticket .meta { text-align: center; margin-bottom: 10px; font-size: 11px; line-height: 1.5; } .ticket .meta strong { font-size: 13px; } .ticket .items { border-top: 1px dashed #000; padding-top: 6px; } .ticket .item { padding: 5px 0; border-bottom: 1px dotted #666; font-size: 13px; } .ticket .item .qty { font-weight: bold; font-size: 14px; } .ticket .item .note { font-style: italic; font-size: 11px; } .ticket .mods { margin-left: 18px; margin-top: 3px; font-weight: bold; font-size: 12px; } .ticket .notes-box { margin-top: 10px; padding: 6px; border: 2px solid #000; font-weight: bold; font-size: 12px; } .ticket .footer { text-align: center; margin-top: 12px; border-top: 2px solid #000; padding-top: 6px; font-size: 10px; } .no-print { text-align: center; padding: 10px; background: #f0f0f0; margin-bottom: 10px; border-radius: 4px; } .no-print button { padding: 8px 14px; font-size: 14px; cursor: pointer; margin: 0 3px; border: 1px solid #ccc; border-radius: 4px; background: #fff; } @media print { .no-print { display: none !important; } .ticket { max-width: none; } }`;
+
+function generateTicketBody(order) {
+  const time = new Date(order.created_at).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
+  const dateStr = new Date(order.created_at).toLocaleDateString('it-IT');
+  const typeLabel = { asporto: 'ASPORTO', consegna: 'CONSEGNA', al_tavolo: 'AL TAVOLO' }[order.order_type] || order.order_type;
+  const schedLine = order.scheduled_for ? `<br>⏰ <strong>PER LE ${order.scheduled_for.substring(11, 16)}</strong>` : '';
+  const itemsHtml = order.items.map(i => {
+    let mHtml = '';
+    if (i.modifiers && i.modifiers.length > 0) mHtml = '<div class="mods">' + i.modifiers.map(m => m.action === 'add' ? `+ EXTRA ${escapeHtml(m.ingredient_name)}` : m.action === 'remove' ? `- SENZA ${escapeHtml(m.ingredient_name)}` : '').join('<br>') + '</div>';
+    const nHtml = i.notes ? ` <span class="note">(${escapeHtml(i.notes)})</span>` : '';
+    return `<div class="item"><span class="qty">${i.quantity}×</span> ${escapeHtml(i.menu_item_name)}${nHtml}${mHtml}</div>`;
+  }).join('');
+  return `<h1>🍕 ORDINE #${order.id}</h1><div class="meta">${dateStr} · ore ${time}${schedLine}<br><strong>${typeLabel}</strong>${order.customer_name ? '<br>👤 ' + escapeHtml(order.customer_name) : ''}${order.delivery_address ? '<br>📍 ' + escapeHtml(order.delivery_address) : ''}</div><div class="items">${itemsHtml}</div>${order.notes ? '<div class="notes-box">⚠️ NOTE: ' + escapeHtml(order.notes) + '</div>' : ''}<div class="footer">— Comanda #${order.id} —</div>`;
+}
+
+function printTickets(orders, title) {
+  if (orders.length === 0) { alert('Nessun ordine da stampare.'); return; }
+  const win = window.open('', '_blank', 'width=450,height=750');
+  if (!win) { alert('Consenti i popup per questo sito.'); return; }
+  const ticketsHtml = orders.map(o => `<div class="ticket">${generateTicketBody(o)}</div>`).join('');
+  win.document.write(`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>${title}</title><style>${TICKET_CSS}</style></head><body><div class="no-print"><button onclick="window.print()">🖨️ Stampa</button><button onclick="window.close()">✕ Chiudi</button></div>${ticketsHtml}</body></html>`);
+  win.document.close();
+  setTimeout(() => { win.focus(); win.print(); }, 500);
+}
+
+function printTicketById(id) { const o = allOrders.find(x => x.id === id); if (o) printTickets([o], `Comanda #${o.id}`); }
+function printAllNew() { const n = allOrders.filter(o => o.status === 'nuovo'); if (n.length === 0) { alert('Nessun ordine nuovo.'); return; } printTickets(n, `${n.length} comande nuove`); }
+function escapeHtml(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+initKitchen();

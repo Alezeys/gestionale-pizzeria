@@ -1,0 +1,13 @@
+node_modules/
+pizzeria.db
+pizzeria.db-*
+backups/
+server.log
+backup.log
+*.bak
+*.bak-*
+*.bak.*
+PROJECT-EXPORT*
+.env
+.env.local
+flyctl

@@ -1,0 +1,273 @@
+let settings = {};
+let menuItems = [];
+let customers = [];
+let allIngredients = [];
+let allCategories = [];
+let timeSlots = [];
+let selectedSlot = null;
+let cart = [];
+let orderType = 'asporto';
+let activeCategoryId = null;
+
+async function initNewOrder() {
+  settings = await loadAndApplySettings();
+  buildTypePicker();
+  await loadCategories();
+  await Promise.all([loadMenu(), loadCustomers(), loadIngredients(), loadTimeSlots()]);
+  document.getElementById('customer-search').addEventListener('input', liveSearchCustomers);
+  document.getElementById('nc-name').addEventListener('input', liveSearchNewCustomer);
+  document.getElementById('nc-phone').addEventListener('input', liveSearchNewCustomer);
+  document.getElementById('create-order-btn').addEventListener('click', createOrder);
+}
+
+async function loadTimeSlots() {
+  try {
+    const today = new Date().toISOString().slice(0, 10);
+    const data = await API.get(`/api/time-slots?date=${today}`);
+    timeSlots = data.slots;
+    renderSlots();
+  } catch (err) { console.error(err); }
+}
+
+function renderSlots() {
+  const grid = document.getElementById('slot-grid');
+  const info = document.getElementById('slot-info');
+  if (!grid) return;
+  if (timeSlots.length === 0) {
+    grid.innerHTML = '<p style="color:#666;">Nessun orario disponibile. Controlla le Impostazioni.</p>';
+    return;
+  }
+  const now = new Date(); const currentM = now.getHours() * 60 + now.getMinutes();
+  grid.innerHTML = timeSlots.map(s => {
+    const [h, m] = s.time.split(':').map(Number); const slotM = h * 60 + m;
+    const isPast = slotM < currentM;
+    const isSelected = selectedSlot && selectedSlot.time === s.time;
+    let cls = isPast ? 'past' : s.color;
+    if (isSelected) cls += ' selected';
+    return `<button type="button" class="slot-btn ${cls}" ${isPast ? 'disabled' : ''} onclick="selectSlot('${s.time}')">
+      <span class="time">${s.time}</span><span class="count">${s.occupied}/${s.capacity} 🍕</span>
+    </button>`;
+  }).join('');
+  if (!selectedSlot) info.innerHTML = '<span style="color:#d32f2f;">⚠️ Seleziona un orario per continuare</span>';
+  else {
+    const s = timeSlots.find(x => x.time === selectedSlot.time);
+    if (s) info.innerHTML = `Orario selezionato: <strong>${s.time}</strong> · ${s.available} pizze ancora disponibili`;
+  }
+}
+
+function selectSlot(time) {
+  const slot = timeSlots.find(x => x.time === time);
+  if (!slot) return;
+  if (slot.color === 'red') {
+    const msg = `⚠️ ATTENZIONE\n\nQuesto slot è quasi pieno (${slot.occupied}/${slot.capacity} pizze).\n\nVuoi comunque procedere? Il cassiere può forzare il limite, ma la cucina potrebbe essere in difficoltà.`;
+    if (!confirm(msg)) return;
+  }
+  selectedSlot = slot;
+  renderSlots();
+}
+
+async function loadCategories() { try { allCategories = await API.get('/api/categories'); if (allCategories.length > 0) activeCategoryId = allCategories[0].id; renderCategoryFilters(); } catch(e){} }
+async function loadIngredients() { try { allIngredients = await API.get('/api/ingredients'); } catch(e){} }
+async function loadCustomers() { try { customers = await API.get('/api/customers'); } catch(e){} }
+
+function buildTypePicker() {
+  const container = document.getElementById('type-picker');
+  const disponibili = [];
+  if (settings.asporto_attivo === '1') disponibili.push({ value: 'asporto', label: '🏃 Asporto' });
+  if (settings.consegne_attive === '1') disponibili.push({ value: 'consegna', label: '🛵 Consegna' });
+  if (settings.al_tavolo_attivo === '1') disponibili.push({ value: 'al_tavolo', label: '🍽️ Al tavolo' });
+  if (disponibili.length === 0) { container.innerHTML = '<p style="color:#d32f2f;">⚠️ Nessun servizio attivo.</p>'; return; }
+  container.innerHTML = disponibili.map((d, i) => `<label><input type="radio" name="order-type" value="${d.value}" ${i === 0 ? 'checked' : ''}><span>${d.label}</span></label>`).join('');
+  orderType = disponibili[0].value;
+  container.querySelectorAll('input[name="order-type"]').forEach(r => r.addEventListener('change', e => { orderType = e.target.value; updateOrderTypeUI(); }));
+  updateOrderTypeUI();
+}
+
+function updateOrderTypeUI() {
+  const isConsegna = orderType === 'consegna';
+  document.getElementById('address-section').style.display = isConsegna ? 'block' : 'none';
+  document.getElementById('customer-section').style.display = (orderType === 'al_tavolo') ? 'none' : 'block';
+  const ncAddrGroup = document.getElementById('nc-address-group');
+  if (ncAddrGroup) ncAddrGroup.style.display = isConsegna ? 'block' : 'none';
+}
+
+async function loadMenu() { try { menuItems = await API.get('/api/menu'); renderMenu(); } catch (err) { showMessage('❌ ' + err.message, 'error'); } }
+
+function renderCategoryFilters() {
+  const container = document.getElementById('category-filters'); if (!container) return;
+  let html = '';
+  for (const cat of allCategories) html += `<button class="cat-btn ${activeCategoryId === cat.id ? 'active' : ''}" onclick="setCategory(${cat.id})">${escapeHtml(cat.name)}</button>`;
+  html += `<button class="cat-btn ${activeCategoryId === null ? 'active' : ''}" onclick="setCategory(null)">Tutti</button>`;
+  container.innerHTML = html;
+}
+
+function setCategory(id) { activeCategoryId = id; renderCategoryFilters(); renderMenu(); }
+
+function renderMenu() {
+  const grid = document.getElementById('menu-grid');
+  let disponibili = menuItems.filter(m => m.is_available);
+  if (activeCategoryId !== null) disponibili = disponibili.filter(m => m.category_id === activeCategoryId);
+  if (disponibili.length === 0) { grid.innerHTML = '<p style="color:#666;">Nessun piatto in questa categoria.</p>'; return; }
+  grid.innerHTML = disponibili.map(m => `<button type="button" class="menu-tile" onclick="addToCart(${m.id})"><span class="nome">${escapeHtml(m.name)}</span><span class="prezzo">${formatPrice(m.price_cents, settings.valuta || '€')}</span></button>`).join('');
+}
+
+function addToCart(id) {
+  const item = menuItems.find(m => m.id === id); if (!item) return;
+  cart.push({ cartId: 'c_' + Date.now() + Math.random().toString(36).substr(2, 5), menuItem: item, quantity: 1, modifiers: [], notes: '' });
+  renderCart();
+}
+
+function changeQty(cartId, delta) { const row = cart.find(r => r.cartId === cartId); if (!row) return; row.quantity += delta; if (row.quantity <= 0) cart = cart.filter(r => r.cartId !== cartId); renderCart(); }
+function getRowPrice(row) { let p = row.menuItem.price_cents; for (const m of row.modifiers) p += m.price_adjustment_cents; return p; }
+function cartTotalCents() { return cart.reduce((s, r) => s + getRowPrice(r) * r.quantity, 0); }
+
+function renderCart() {
+  const container = document.getElementById('cart-items');
+  const totalEl = document.getElementById('cart-total');
+  const emptyEl = document.getElementById('cart-empty');
+  if (cart.length === 0) { container.innerHTML = ''; totalEl.style.display = 'none'; emptyEl.style.display = 'block'; return; }
+  emptyEl.style.display = 'none'; totalEl.style.display = 'flex';
+  container.innerHTML = cart.map(r => {
+    const price = getRowPrice(r); const hasMods = r.modifiers.length > 0;
+    return `<div class="cart-row" style="flex-wrap: wrap;">
+      <div style="flex: 1; min-width: 120px;">
+        <div class="nome" style="font-weight:600; font-size:0.9rem;">${escapeHtml(r.menuItem.name)}</div>
+        <div style="font-size:0.8rem; color:#666;">${formatPrice(price, settings.valuta || '€')} × ${r.quantity}</div>
+        <div style="font-size:0.75rem; color:${hasMods ? '#9c27b0' : '#1976d2'}; cursor:pointer;" onclick="openCustomize('${r.cartId}')">✏️ ${hasMods ? 'Personalizzata' : 'Personalizza'}</div>
+      </div>
+      <div style="display:flex; align-items:center; gap:0.2rem;">
+        <button class="qty-btn" onclick="changeQty('${r.cartId}', -1)">−</button>
+        <span style="font-weight:600; min-width:1.2rem; text-align:center;">${r.quantity}</span>
+        <button class="qty-btn" onclick="changeQty('${r.cartId}', +1)">+</button>
+      </div>
+    </div>`;
+  }).join('');
+  document.getElementById('cart-total-value').textContent = formatPrice(cartTotalCents(), settings.valuta || '€');
+}
+
+let currentCartRowId = null; let currentRecipe = [];
+
+async function openCustomize(cartId) {
+  const row = cart.find(r => r.cartId === cartId); if (!row) return;
+  currentCartRowId = cartId;
+  try { currentRecipe = await API.get(`/api/menu/${row.menuItem.id}/recipe`); } catch(e) { currentRecipe = []; }
+  document.getElementById('customize-modal').style.display = 'flex';
+  document.getElementById('customize-title').textContent = `Personalizza: ${row.menuItem.name}`;
+  renderCustomizeOptions(row);
+}
+
+function renderCustomizeOptions(row) {
+  const container = document.getElementById('customize-ingredients');
+  container.innerHTML = allIngredients.map(ing => {
+    const inRecipe = currentRecipe.find(r => r.ingredient_id === ing.id);
+    const mod = row.modifiers.find(m => m.ingredient_id === ing.id);
+    const isChecked = inRecipe ? (!mod || mod.action !== 'remove') : (!!mod && mod.action === 'add');
+    return `<label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; padding:0.5rem; border:1px solid #eee; border-radius:4px;">
+      <input type="checkbox" data-id="${ing.id}" data-base="${inRecipe ? 'true' : 'false'}" ${isChecked ? 'checked' : ''} style="width:20px; height:20px;">
+      <span>${escapeHtml(ing.name)} ${inRecipe ? '<span style="color:#666; font-size:0.8rem;">(Base)</span>' : '<span style="color:#2e7d32; font-weight:600; font-size:0.8rem;">(+1,00 €)</span>'}</span>
+    </label>`;
+  }).join('');
+}
+
+function saveCustomization() {
+  const row = cart.find(r => r.cartId === currentCartRowId); if (!row) return;
+  const cbs = document.querySelectorAll('#customize-ingredients input[type="checkbox"]');
+  const newMods = [];
+  for (const cb of cbs) {
+    const ingId = parseInt(cb.dataset.id, 10); const isBase = cb.dataset.base === 'true';
+    if (isBase && !cb.checked) newMods.push({ ingredient_id: ingId, action: 'remove', price_adjustment_cents: 0 });
+    else if (!isBase && cb.checked) newMods.push({ ingredient_id: ingId, action: 'add', price_adjustment_cents: 100 });
+  }
+  row.modifiers = newMods; renderCart(); closeCustomize();
+}
+function closeCustomize() { document.getElementById('customize-modal').style.display = 'none'; }
+
+function liveSearchCustomers(e) {
+  const q = e.target.value.toLowerCase().trim();
+  const container = document.getElementById('customer-results');
+  if (!q) { container.innerHTML = ''; return; }
+  const matches = customers.filter(c => (c.name || '').toLowerCase().includes(q) || (c.phone || '').toLowerCase().includes(q)).slice(0, 5);
+  if (matches.length === 0) { container.innerHTML = '<p style="color:#666; font-size:0.85rem; padding:0.3rem;">Nessun cliente trovato.</p>'; return; }
+  container.innerHTML = matches.map(c => `<div onclick="selectCustomerById(${c.id})" style="background:white; border:1px solid var(--colore-bordo); border-radius:6px; padding:0.6rem; margin-bottom:0.3rem; cursor:pointer;"><strong>${escapeHtml(c.name)}</strong>${c.phone ? ' · ' + escapeHtml(c.phone) : ''}${c.address ? '<br><small style="color:#666;">' + escapeHtml(c.address) + '</small>' : ''}</div>`).join('');
+}
+
+function liveSearchNewCustomer() {
+  const nameQ = document.getElementById('nc-name').value.trim().toLowerCase();
+  const phoneQ = document.getElementById('nc-phone').value.trim().toLowerCase();
+  const container = document.getElementById('nc-live-results');
+  if (!nameQ && !phoneQ) { container.innerHTML = ''; return; }
+  const matches = customers.filter(c => {
+    const n = nameQ && (c.name || '').toLowerCase().includes(nameQ);
+    const p = phoneQ && (c.phone || '').toLowerCase().includes(phoneQ);
+    return n || p;
+  }).slice(0, 3);
+  if (matches.length === 0) { container.innerHTML = ''; return; }
+  container.innerHTML = `<div style="background:#fff3e0; border:1px solid #ff9800; border-radius:4px; padding:0.5rem; margin-top:0.3rem; margin-bottom:0.5rem;"><div style="font-size:0.85rem; font-weight:600; color:#e65100; margin-bottom:0.3rem;">⚠️ Clienti simili:</div>${matches.map(c => `<div onclick="selectCustomerById(${c.id})" style="background:white; border:1px solid #eee; padding:0.4rem; border-radius:4px; margin-bottom:0.2rem; cursor:pointer; font-size:0.85rem; display:flex; justify-content:space-between;"><span><strong>${escapeHtml(c.name)}</strong> ${c.phone ? '· ' + escapeHtml(c.phone) : ''}</span><span style="color:#1976d2; font-weight:600;">Usa</span></div>`).join('')}</div>`;
+}
+
+function selectCustomerById(id) { const c = customers.find(x => x.id === id); if (c) selectCustomer(c); }
+
+function selectCustomer(c) {
+  document.getElementById('customer-select').value = c.id;
+  if (c.address && orderType === 'consegna') document.getElementById('delivery-address').value = c.address;
+  document.getElementById('selected-badge').innerHTML = `✅ Cliente: <strong>${escapeHtml(c.name)}</strong>${c.phone ? ' · ' + escapeHtml(c.phone) : ''} <button type="button" onclick="clearSelectedCustomer()" style="margin-left:0.5rem; background:#999; padding:0.25rem 0.7rem; font-size:0.8rem; border-radius:4px; border:none; color:white; cursor:pointer;">Cambia</button>`;
+  document.getElementById('selected-badge').style.display = 'block';
+  document.getElementById('customer-picker').style.display = 'none';
+}
+
+function clearSelectedCustomer() {
+  document.getElementById('customer-select').value = '';
+  document.getElementById('selected-badge').style.display = 'none';
+  document.getElementById('customer-picker').style.display = 'block';
+  document.getElementById('nc-name').value = ''; document.getElementById('nc-phone').value = ''; document.getElementById('nc-address').value = '';
+  document.getElementById('nc-live-results').innerHTML = ''; document.getElementById('customer-search').value = ''; document.getElementById('customer-results').innerHTML = '';
+}
+
+async function saveOrSelectCustomer() {
+  const name = document.getElementById('nc-name').value.trim();
+  const phone = document.getElementById('nc-phone').value.trim();
+  const address = document.getElementById('nc-address').value.trim();
+  if (!name) { showMessage('❌ Il nome è obbligatorio.', 'error'); return; }
+  if (orderType === 'consegna' && !phone) { showMessage('❌ Per una consegna il telefono è obbligatorio.', 'error'); return; }
+  if (phone) {
+    const clean = phone.replace(/[^0-9]/g, '');
+    const match = customers.find(c => { const cp = (c.phone || '').replace(/[^0-9]/g, ''); return cp && cp === clean; });
+    if (match) { selectCustomer(match); showMessage(`✅ Usato cliente esistente: ${match.name}`, 'success'); return; }
+  }
+  try { const c = await API.post('/api/customers', { name, phone, address }); await loadCustomers(); selectCustomer(c); showMessage(`✅ Cliente creato.`, 'success'); } catch (err) { showMessage('❌ ' + err.message, 'error'); }
+}
+
+async function createOrder() {
+  if (cart.length === 0) return showMessage('❌ Aggiungi almeno un piatto.', 'error');
+
+  // BLOCCO 3B: per le consegne il cliente DEVE avere un telefono
+  if (orderType === 'consegna') {
+    const customerId = document.getElementById('customer-select').value;
+    let hasPhone = false;
+    if (customerId) {
+      const c = customers.find(x => String(x.id) === String(customerId));
+      if (c && c.phone && c.phone.trim()) hasPhone = true;
+    }
+    if (!hasPhone) {
+      return showMessage('❌ Per una consegna il cliente deve avere un numero di telefono. Seleziona un cliente con telefono o inseriscilo nel form "Aggiungi nuovo cliente".', 'error');
+    }
+  }
+  if (!selectedSlot) return showMessage('❌ Seleziona un orario per l\'ordine.', 'error');
+  const customer_id = document.getElementById('customer-select').value || null;
+  const delivery_address = document.getElementById('delivery-address').value.trim() || null;
+  const notes = document.getElementById('order-notes').value.trim() || null;
+  if (orderType === 'consegna' && !delivery_address && !customer_id) return showMessage('❌ Per una consegna serve l\'indirizzo.', 'error');
+  const payload = { customer_id: customer_id ? parseInt(customer_id, 10) : null, order_type: orderType, delivery_address, notes, scheduled_for: selectedSlot.scheduled_for, items: cart.map(r => ({ menu_item_id: r.menuItem.id, quantity: r.quantity, notes: r.notes || null, modifiers: r.modifiers })) };
+  try {
+    const created = await API.post('/api/orders', payload);
+    showMessage(`✅ Ordine #${created.id} per le ${selectedSlot.time}! Totale: ${formatPrice(created.total_cents, settings.valuta || '€')}`, 'success');
+    cart = []; renderCart(); selectedSlot = null;
+    document.getElementById('order-notes').value = ''; document.getElementById('delivery-address').value = '';
+    clearSelectedCustomer();
+    await loadTimeSlots();
+  } catch (err) { showMessage('❌ ' + err.message, 'error'); }
+}
+
+function showMessage(text, type) { const box = document.getElementById('message-box'); box.innerHTML = `<div class="message ${type}">${text}</div>`; setTimeout(() => { box.innerHTML = ''; }, 6000); }
+function escapeHtml(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+initNewOrder();

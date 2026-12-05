@@ -1,0 +1,34 @@
+{
+  "name": "gestionale-pizzeria",
+  "version": "1.0.0",
+  "description": "Gestionale per pizzeria - MVP",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "start": "node server.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Alezeys/gestionale-pizzeria.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/Alezeys/gestionale-pizzeria/issues"
+  },
+  "homepage": "https://github.com/Alezeys/gestionale-pizzeria#readme",
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "better-sqlite3": "^13.2.0",
+    "better-sqlite3-session-store": "^0.1.0",
+    "cors": "^2.8.6",
+    "express": "^5.3.0",
+    "express-session": "^1.19.0",
+    "node-schedule": "^2.1.2"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Stazione Comande</title>
+  <link rel="stylesheet" href="/css/style.css">
+  <style>
+    .comande-header { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; margin-bottom: 1.5rem; background: white; padding: 1rem; border-radius: var(--raggio); box-shadow: var(--ombra); }
+    .comande-header label { font-weight: 600; font-size: 0.9rem; }
+    .comande-header select { padding: 0.5rem; border: 1px solid var(--colore-bordo); border-radius: var(--raggio); font-size: 0.95rem; }
+    .comanda-row { background: white; border-radius: var(--raggio); padding: 1rem; margin-bottom: 0.8rem; box-shadow: var(--ombra); display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; border-left: 5px solid var(--colore-bordo); }
+    .comanda-row.nuovo { border-left-color: var(--colore-principale); }
+    .comanda-row.in_preparazione { border-left-color: #ff9800; }
+    .comanda-row.pronto { border-left-color: #2e7d32; }
+    .comanda-row.completato { opacity: 0.6; border-left-color: #999; }
+    .comanda-info h3 { margin: 0 0 0.3rem; font-size: 1.05rem; }
+    .comanda-info p { margin: 0; font-size: 0.85rem; color: #666; }
+    .comanda-badge { display: inline-block; padding: 0.15rem 0.5rem; border-radius: 4px; font-size: 0.75rem; font-weight: 700; color: white; margin-left: 0.4rem; }
+    .badge-nuovo { background: #d32f2f; }
+    .badge-in_preparazione { background: #ff9800; }
+    .badge-pronto { background: #2e7d32; }
+    .badge-completato { background: #999; }
+    .comanda-actions button { padding: 0.6rem 1rem; font-size: 0.9rem; background: #455a64; }
+    .toolbar { display: flex; gap: 0.5rem; margin-bottom: 1rem; flex-wrap: wrap; align-items: center; }
+    .toolbar button { padding: 0.7rem 1.2rem; }
+    .big-print-btn { background: var(--colore-principale) !important; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <header>
+    <nav class="back-bar"><a href="/">← Home</a></nav>
+    <h1>🖨️ Stazione Comande</h1>
+    <p class="subtitle">Stampa le comande per la cucina</p>
+  </header>
+  <main>
+    <div id="message-box"></div>
+
+    <div class="comande-header">
+      <label for="filter-status">Filtra:</label>
+      <select id="filter-status">
+        <option value="nuovo">📋 Solo nuovi (da preparare)</option>
+        <option value="in_preparazione">🔥 In preparazione</option>
+        <option value="pronto">✅ Pronti</option>
+        <option value="">Tutti gli ordini</option>
+      </select>
+      <button onclick="loadOrders()" style="background:#1976d2;">🔄 Aggiorna</button>
+    </div>
+
+    <div class="toolbar">
+      <button class="big-print-btn" onclick="printAll()">🖨️ Stampa TUTTE le comande</button>
+      <span id="counter" style="display:flex; align-items:center; color:#666; font-size:0.9rem;"></span>
+    </div>
+
+    <div id="comande-list"><p style="text-align:center; color:#666; padding:2rem;">Caricamento...</p></div>
+  </main>
+
+  <script src="/js/common.js"></script>
+  <script src="/js/comande.js"></script>
+</body>
+</html>
