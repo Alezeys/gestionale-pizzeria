@@ -74,6 +74,42 @@ app.post('/api/users', requireRole(['admin']), (req, res) => {
 });
 app.delete('/api/users/:id', requireRole(['admin']), (req, res) => { const id = parseInt(req.params.id, 10); if (id === req.session.userId) return res.status(400).json({ error: 'Non puoi eliminare te stesso.' }); db.prepare(`DELETE FROM users WHERE id = ?`).run(id); res.json({ success: true }); });
 
+// PATCH /api/users/:id/password — admin only (reset senza old password)
+app.patch('/api/users/:id/password', requireRole(['admin']), (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const { new_password } = req.body;
+    if (!new_password || typeof new_password !== 'string' || new_password.length < 8) {
+      return res.status(400).json({ error: 'La nuova password deve avere almeno 8 caratteri.' });
+    }
+    const user = db.prepare('SELECT id FROM users WHERE id = ? AND restaurant_id = 1').get(id);
+    if (!user) return res.status(404).json({ error: 'Utente non trovato.' });
+    const hash = bcrypt.hashSync(new_password, 10);
+    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, id);
+    res.json({ success: true });
+  } catch (err) { console.error(err); res.status(500).json({ error: 'Errore.' }); }
+});
+
+// PATCH /api/me/password — qualsiasi utente autenticato (richiede old_password)
+app.patch('/api/me/password', (req, res) => {
+  try {
+    const { old_password, new_password } = req.body;
+    if (!old_password || !new_password) return res.status(400).json({ error: 'Compila tutti i campi.' });
+    if (typeof new_password !== 'string' || new_password.length < 8) {
+      return res.status(400).json({ error: 'La nuova password deve avere almeno 8 caratteri.' });
+    }
+    const userId = req.session.userId;
+    const user = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(userId);
+    if (!user) return res.status(401).json({ error: 'Utente non trovato.' });
+    if (!bcrypt.compareSync(old_password, user.password_hash)) {
+      return res.status(400).json({ error: 'Password attuale non valida.' });
+    }
+    const hash = bcrypt.hashSync(new_password, 10);
+    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, userId);
+    res.json({ success: true });
+  } catch (err) { console.error(err); res.status(500).json({ error: 'Errore.' }); }
+});
+
 app.get('/api/settings', (req, res) => { const rows = db.prepare(`SELECT key, value FROM settings WHERE restaurant_id = 1`).all(); const settings = {}; for (const r of rows) settings[r.key] = r.value; res.json(settings); });
 app.put('/api/settings', requireRole(['admin']), (req, res) => { const upsert = db.prepare(`INSERT INTO settings (restaurant_id, key, value) VALUES (1, ?, ?) ON CONFLICT (restaurant_id, key) DO UPDATE SET value = excluded.value`); const applyAll = db.transaction((entries) => { for (const [k, v] of entries) upsert.run(k, String(v)); }); applyAll(Object.entries(req.body)); res.json({ success: true }); });
 

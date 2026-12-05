@@ -12,3 +12,4 @@ PROJECT-EXPORT*
 .env.local
 flyctl
 *.prepwa
+*.prepwa
