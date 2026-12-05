@@ -6,7 +6,7 @@
   <title>Magazzino</title>
   <link rel="stylesheet" href="/css/style.css">
   <style>
-    .table-row { display: grid; grid-template-columns: 2fr 1fr 1fr 1fr auto; gap: 0.5rem; align-items: center; padding: 0.6rem 0; border-bottom: 1px solid var(--colore-bordo); }
+    .table-row { display: grid; grid-template-columns: 2fr 1fr 1fr 1fr 0.8fr auto; gap: 0.5rem; align-items: center; padding: 0.6rem 0; border-bottom: 1px solid var(--colore-bordo); }
     @media (max-width: 900px) { .table-row { grid-template-columns: 1fr; gap: 0.2rem; padding: 1rem 0; } }
     .table-header { font-weight: 700; color: var(--colore-principale); border-bottom: 2px solid var(--colore-principale); margin-bottom: 0.5rem; }
     .low-stock { color: #d32f2f; font-weight: 700; }
@@ -54,6 +54,10 @@
           <label for="ing-threshold">Soglia di allarme scorte (in kg, litri o pezzi)</label>
           <input type="text" id="ing-threshold" inputmode="decimal" placeholder="es. 1 (per 1 kg)">
         </div>
+        <div class="form-group">
+          <label for="ing-yield">Resa % <small style="color:#666; font-weight:400;">(100 = nessuno scarto, 85 = butti il 15%)</small></label>
+          <input type="number" id="ing-yield" min="1" max="100" value="100" placeholder="100">
+        </div>
         <button type="submit" id="submit-btn">Aggiungi ingrediente</button>
         <button type="button" id="cancel-btn" style="display:none; background:#999;">Annulla modifica</button>
       </form>
@@ -62,7 +66,7 @@
     <div class="section">
       <h2>Lista Ingredienti</h2>
       <div class="table-header table-row">
-        <span>Nome</span><span>Costo / unità</span><span>Unità</span><span>Scorta</span><span>Azioni</span>
+        <span>Nome</span><span>Costo / unità</span><span>Unità</span><span>Scorta</span><span>Resa</span><span>Azioni</span>
       </div>
       <div id="ingredients-list"><p style="color:#666;">Caricamento...</p></div>
     </div>

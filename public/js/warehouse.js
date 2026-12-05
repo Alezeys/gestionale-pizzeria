@@ -66,6 +66,7 @@ function renderIngredients() {
           ${displayStock} ${displayUnit}
           ${isLow ? `<br><small style="font-size:0.7rem;">⚠️ Sotto scorta (min: ${displayThreshold} ${displayUnit})</small>` : ''}
         </span>
+        <span style="font-weight:${i.yield_percent < 100 ? '600' : '400'}; color:${i.yield_percent < 100 ? '#e65100' : '#666'};">${i.yield_percent || 100}%</span>
         <span style="display:flex; gap:0.3rem;">
           <button onclick="addStock(${i.id}, '${escapeHtml(i.name)}', '${i.unit}')" style="background:#2e7d32; padding:0.3rem 0.6rem; font-size:0.8rem;">Carica</button>
           <button onclick="editIngredient(${i.id})" style="background:#1976d2; padding:0.3rem 0.6rem; font-size:0.8rem;">Mod</button>
@@ -92,12 +93,15 @@ async function handleSave(e) {
 
   if (isNaN(costEuro) || costEuro < 0) return showMessage('❌ Costo non valido.', 'error');
 
+  const yieldInput = parseInt(document.getElementById('ing-yield').value, 10);
+  const yieldPercent = (yieldInput >= 1 && yieldInput <= 100) ? yieldInput : 100;
   const payload = { 
     name, 
     unit, 
     cost_per_unit_cents: Math.round(costEuro * 100), 
     stock_quantity: baseStock, 
-    low_stock_threshold: baseThreshold 
+    low_stock_threshold: baseThreshold,
+    yield_percent: yieldPercent
   };
 
   try {
@@ -119,6 +123,7 @@ function editIngredient(id) {
   // Convertiamo i grammi in kg per mostrarli nel form
   document.getElementById('ing-stock').value = toDisplayUnit(ing.stock_quantity, ing.unit); 
   document.getElementById('ing-threshold').value = toDisplayUnit(ing.low_stock_threshold, ing.unit); 
+  document.getElementById('ing-yield').value = ing.yield_percent || 100;
   
   document.getElementById('form-title').textContent = '✏️ Modifica ingrediente'; 
   document.getElementById('submit-btn').textContent = 'Salva modifiche'; 
@@ -127,6 +132,7 @@ function editIngredient(id) {
 
 function resetForm() {
   document.getElementById('ingredient-form').reset(); 
+  document.getElementById('ing-yield').value = 100;
   document.getElementById('ing-id').value = ''; 
   document.getElementById('form-title').textContent = '➕ Aggiungi un ingrediente'; 
   document.getElementById('submit-btn').textContent = 'Aggiungi ingrediente'; 
