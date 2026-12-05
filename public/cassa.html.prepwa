@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cassa</title>
+  <link rel="stylesheet" href="/css/style.css">
+  <style>
+    .cassa-layout { display: grid; grid-template-columns: 1fr 340px; gap: 1rem; align-items: start; }
+    @media (max-width: 900px) { .cassa-layout { grid-template-columns: 1fr; } }
+    .order-cassa-card { background: white; border-radius: var(--raggio); padding: 1rem; margin-bottom: 0.8rem; box-shadow: var(--ombra); border-left: 5px solid #ff9800; }
+    .order-cassa-card.pagato { opacity: 0.55; border-left-color: #2e7d32; }
+    .order-header-cassa { display: flex; justify-content: space-between; font-weight: 700; margin-bottom: 0.3rem; }
+    .pay-buttons { display: flex; gap: 0.4rem; margin-top: 0.7rem; flex-wrap: wrap; }
+    .pay-buttons button { flex: 1; min-width: 80px; padding: 0.5rem; font-size: 0.85rem; }
+    .pay-buttons .contanti { background: #2e7d32; }
+    .pay-buttons .carta { background: #1976d2; }
+    .pay-buttons .satispay { background: #d32f2f; }
+    .shift-panel { background: white; border-radius: var(--raggio); padding: 1rem; box-shadow: var(--ombra); position: sticky; top: 1rem; }
+    .shift-panel h3 { margin-top: 0; color: var(--colore-principale); }
+    .shift-status { padding: 0.6rem; border-radius: 4px; margin-bottom: 0.8rem; font-weight: 600; }
+    .shift-status.aperto { background: #e8f5e9; color: #2e7d32; }
+    .shift-status.chiuso { background: #ffebee; color: #c62828; }
+    .summary-row { display: flex; justify-content: space-between; padding: 0.25rem 0; font-size: 0.9rem; }
+    .summary-row.total { border-top: 2px solid #ddd; margin-top: 0.4rem; padding-top: 0.4rem; font-weight: 700; }
+    .fiscal-note { margin-top: 2rem; padding: 1rem; background: #fff3e0; border-left: 4px solid #ff9800; border-radius: 4px; font-size: 0.9rem; color: #333; line-height: 1.5; }
+    .fiscal-note strong { color: #e65100; }
+  </style>
+</head>
+<body>
+  <header>
+    <nav class="back-bar"><a href="/">← Home</a></nav>
+    <h1>💰 Cassa</h1>
+    <p class="subtitle">Incassa gli ordini e chiudi il turno</p>
+  </header>
+  <main>
+    <div id="message-box"></div>
+    <div class="cassa-layout">
+      <div>
+        <h2 style="color:var(--colore-principale); font-size:1.1rem; margin-bottom:1rem;">Ordini da incassare</h2>
+        <div id="orders-cassa"></div>
+      </div>
+      <div>
+        <div class="shift-panel" id="shift-panel">
+          <h3>Turno di cassa</h3>
+          <div id="shift-content"><p>Caricamento...</p></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="fiscal-note">
+      <strong>⚠️ Nota importante:</strong> Questo sistema registra i pagamenti <strong>internamente</strong> per il controllo di gestione (quadratura turno, report al commercialista, incassi per metodo). <strong>NON sostituisce il registratore di cassa fiscale (RT)</strong>: continua a battere lo scontrino sul tuo RT come sempre. Le due cose sono complementari: il RT serve allo Stato, questo serve a te.
+    </div>
+  </main>
+  <script src="/js/common.js"></script>
+  <script src="/js/cassa.js"></script>
+</body>
+</html>

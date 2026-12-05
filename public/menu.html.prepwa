@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Menù</title>
+  <link rel="stylesheet" href="/css/style.css">
+  <style>
+    .cat-row { display: flex; justify-content: space-between; align-items: center; padding: 0.4rem 0.6rem; border: 1px solid #eee; border-radius: 4px; background: white; }
+    .cat-row span { font-weight: 500; }
+    .move-btn { background: #f0f0f0; border: 1px solid #ccc; padding: 0.2rem 0.5rem; border-radius: 4px; cursor: pointer; font-size: 0.9rem; color: #333; }
+    .move-btn:hover { background: #e0e0e0; }
+  </style>
+</head>
+<body>
+  <header>
+    <nav class="back-bar"><a href="/">← Home</a></nav>
+    <h1>🍕 Menù</h1>
+    <p class="subtitle">Gestisci piatti, prezzi e categorie</p>
+  </header>
+
+  <main>
+    <div id="message-box"></div>
+
+    <div class="section">
+      <h2 id="form-title">➕ Aggiungi un piatto</h2>
+      <form id="item-form">
+        <input type="hidden" id="item-id">
+        <div class="form-group">
+          <label for="name">Nome *</label>
+          <input type="text" id="name" required placeholder="es. Margherita">
+        </div>
+        <div class="form-group">
+          <label for="description">Descrizione</label>
+          <input type="text" id="description" placeholder="es. Pomodoro, mozzarella, basilico">
+        </div>
+        <div class="form-group">
+          <label for="price">Prezzo (€) *</label>
+          <input type="text" id="price" required inputmode="decimal" placeholder="es. 6,50">
+        </div>
+        <div class="form-group">
+          <label for="category">Categoria *</label>
+          <div style="display:flex; gap:0.5rem;">
+            <select id="category" required style="flex:1; padding:0.55rem; border:1px solid var(--colore-bordo); border-radius:var(--raggio); font-size:1rem;"></select>
+            <button type="button" onclick="openCategoryModal()" style="background:#9c27b0; padding:0 1rem;">Gestisci</button>
+          </div>
+        </div>
+        <button type="submit" id="submit-btn">Aggiungi piatto</button>
+        <button type="button" id="cancel-btn" style="display:none; background:#999;">Annulla</button>
+      </form>
+    </div>
+
+    <div id="menu-list"><p style="text-align:center;">Caricamento...</p></div>
+  </main>
+
+  <!-- Modale Ricetta -->
+  <div id="recipe-modal" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.5); z-index:1000; align-items:center; justify-content:center;">
+    <div style="background:white; padding:1.5rem; border-radius:var(--raggio); width:90%; max-width:600px; max-height:90vh; overflow-y:auto;">
+      <h2 id="recipe-title" style="color:var(--colore-principale); margin-top:0;">Ricetta</h2>
+      <div id="recipe-body"></div>
+      <button type="button" onclick="closeRecipe()" style="width:100%; margin-top:1rem; background:#999;">Chiudi</button>
+    </div>
+  </div>
+
+  <!-- Modale Categorie -->
+  <div id="category-modal" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.5); z-index:1000; align-items:center; justify-content:center;">
+    <div style="background:white; padding:1.5rem; border-radius:var(--raggio); width:90%; max-width:400px; max-height:90vh; overflow-y:auto;">
+      <h2 style="color:var(--colore-principale); margin-top:0;">Gestisci Categorie</h2>
+      
+      <div style="display:flex; gap:0.5rem; margin-bottom:1rem;">
+        <input type="text" id="new-cat-name" placeholder="Nuova categoria" style="flex:1; padding:0.5rem; border:1px solid #ccc; border-radius:4px;">
+        <button type="button" onclick="saveCategory()" style="background:#2e7d32; padding:0 1rem;">Salva</button>
+      </div>
+
+      <div id="categories-list" style="display:flex; flex-direction:column; gap:0.4rem;"></div>
+      
+      <button type="button" onclick="closeCategoryModal()" style="width:100%; margin-top:1.5rem; background:#999;">Chiudi</button>
+    </div>
+  </div>
+
+  <script src="/js/common.js"></script>
+  <script src="/js/menu.js"></script>
+</body>
+</html>

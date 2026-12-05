@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Le mie consegne</title>
+  <link rel="stylesheet" href="/css/style.css">
+  <style>
+    .driver-order { background: white; border-radius: var(--raggio); padding: 1.2rem; margin-bottom: 1rem; box-shadow: var(--ombra); border-left: 6px solid #1976d2; }
+    .driver-order-header { display: flex; justify-content: space-between; margin-bottom: 0.8rem; font-weight: 700; font-size: 1.1rem; }
+    .driver-address { background: #f5f5f5; padding: 0.8rem; border-radius: 4px; margin-bottom: 0.8rem; font-weight: 500; }
+    .driver-actions button { width: 100%; padding: 1rem; font-size: 1.1rem; margin-top: 0.5rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="user-bar" style="background: rgba(0,0,0,0.15); padding: 0.5rem 1rem; display: flex; justify-content: space-between; align-items: center; font-size: 0.9rem;">
+      <span id="user-info">Caricamento...</span>
+      <button class="logout-btn" onclick="logout()" style="background: transparent; border: 1px solid white; color: white; padding: 0.3rem 0.8rem; border-radius: 4px; cursor: pointer;">Esci</button>
+    </div>
+    <h1>🛵 Le mie consegne</h1>
+    <p class="subtitle">Ordini da portare a destinazione</p>
+  </header>
+  <main>
+    <div id="message-box"></div>
+    <div id="orders-list"><p style="text-align:center;">Caricamento...</p></div>
+  </main>
+  <script src="/js/common.js"></script>
+  <script src="/js/driver.js"></script>
+</body>
+</html>
