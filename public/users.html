@@ -58,5 +58,17 @@
   <script src="/js/common.js"></script>
   <script src="/js/users.js"></script>
   <script src="/js/pwa-register.js" defer></script>
+  <div id="pw-reset-modal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.5); z-index:1000; align-items:center; justify-content:center;">
+    <div style="background:white; padding:1.5rem; border-radius:8px; max-width:400px; width:90%;">
+      <h3 id="pw-reset-title" style="margin-top:0;">Cambia password</h3>
+      <div class="form-group"><label>Nuova password (min 8 caratteri)</label><input type="password" id="pw-reset-new" style="width:100%; padding:0.55rem; border:1px solid var(--colore-bordo); border-radius:var(--raggio); font-size:1rem;"></div>
+      <div class="form-group"><label>Conferma nuova password</label><input type="password" id="pw-reset-confirm" style="width:100%; padding:0.55rem; border:1px solid var(--colore-bordo); border-radius:var(--raggio); font-size:1rem;"></div>
+      <div id="pw-reset-error" style="color:#d32f2f; font-size:0.9rem; margin-top:0.5rem; display:none;"></div>
+      <div style="display:flex; gap:0.5rem; margin-top:1rem;">
+        <button type="button" onclick="closePasswordReset()" style="background:#999;">Annulla</button>
+        <button type="button" onclick="savePasswordReset()" style="background:#1976d2; flex:1;">Salva</button>
+      </div>
+    </div>
+  </div>
 </body>
 </html>

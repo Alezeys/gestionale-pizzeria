@@ -44,3 +44,18 @@ function showMessage(text, type) {
 }
 
 initSettingsPage();
+document.getElementById('password-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const oldPw = document.getElementById('pw-old').value;
+  const newPw = document.getElementById('pw-new').value;
+  const confPw = document.getElementById('pw-confirm').value;
+  if (newPw !== confPw) { showMessage('❌ Le password non coincidono.', 'error'); return; }
+  if (newPw.length < 8) { showMessage('❌ La password deve avere almeno 8 caratteri.', 'error'); return; }
+  try {
+    await API.patch('/api/me/password', { old_password: oldPw, new_password: newPw });
+    showMessage('✅ Password aggiornata!', 'success');
+    document.getElementById('password-form').reset();
+  } catch (err) {
+    showMessage('❌ ' + err.message, 'error');
+  }
+});
