@@ -1,0 +1,13 @@
+node_modules
+.git
+.gitignore
+*.bak
+*.bak.*
+*.enc
+*.db
+*.db.bak*
+backups/
+pizzeria.db*
+server.js.bak*
+*.prepwa
+backups_*

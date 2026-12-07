@@ -13,3 +13,4 @@ PROJECT-EXPORT*
 flyctl
 *.prepwa
 *.prepwa
+*.enc
