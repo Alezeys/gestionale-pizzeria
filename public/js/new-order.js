@@ -333,54 +333,142 @@ initNewOrder();
 let halfPickerState = { size: 'normale', first: null, second: null };
 
 function openHalfPicker() {
-  halfPickerState = { size: 'normale', first: null, second: null };
-  const pizze = menuItems.filter(m => m.is_available && (m.sizes || []).length > 0);
-  const opts = pizze.map(m => `<option value="${m.id}">${escapeHtml(m.name)}</option>`).join('');
+  halfPickerState = { size: 'normale', first: null, second: null, activeSlot: 'first', categoryId: null };
   const modal = document.createElement('div');
   modal.id = 'half-picker-modal';
-  modal.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.5);z-index:3000;display:flex;align-items:center;justify-content:center;overflow-y:auto;padding:1rem;';
-  modal.innerHTML = `<div style="background:white;padding:1.5rem;border-radius:8px;max-width:500px;width:100%;max-height:90vh;overflow-y:auto;">
-    <h3 style="margin-top:0;">🍕 Metà e metà</h3>
-    <p style="color:#666;font-size:0.9rem;margin-top:0;">Prezzo = media delle 2 pizze, arrotondata per eccesso.</p>
-    <label style="font-weight:600;font-size:0.9rem;">Formato</label>
-    <select id="hp-size" onchange="updateHalfPicker()" style="width:100%;padding:0.6rem;border:1px solid #ccc;border-radius:4px;margin-bottom:0.8rem;font-size:1rem;">
-      <option value="normale">Normale</option>
-      <option value="baby">Baby</option>
-      <option value="maxi">Maxi</option>
-      <option value="teglia">Teglia</option>
-    </select>
-    <label style="font-weight:600;font-size:0.9rem;">Prima pizza</label>
-    <select id="hp-first" onchange="updateHalfPicker()" style="width:100%;padding:0.6rem;border:1px solid #ccc;border-radius:4px;margin-bottom:0.8rem;font-size:1rem;">
-      <option value="">Scegli...</option>${opts}
-    </select>
-    <label style="font-weight:600;font-size:0.9rem;">Seconda pizza</label>
-    <select id="hp-second" onchange="updateHalfPicker()" style="width:100%;padding:0.6rem;border:1px solid #ccc;border-radius:4px;margin-bottom:0.8rem;font-size:1rem;">
-      <option value="">Scegli...</option>${opts}
-    </select>
-    <div id="hp-price" style="font-size:1.2rem;font-weight:600;text-align:center;padding:0.8rem;background:#fafafa;border-radius:4px;margin-bottom:1rem;color:#666;">Seleziona due pizze</div>
-    <div style="display:flex;gap:0.5rem;">
-      <button type="button" onclick="closeHalfPicker()" style="background:#999;flex:1;padding:0.8rem;border:none;border-radius:4px;color:white;cursor:pointer;">Annulla</button>
-      <button type="button" onclick="confirmHalfOrder()" style="background:#e65100;flex:2;padding:0.8rem;border:none;border-radius:4px;color:white;cursor:pointer;font-weight:600;">Aggiungi al carrello</button>
-    </div>
-  </div>`;
+  modal.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.5);z-index:3000;display:flex;align-items:center;justify-content:center;padding:0.5rem;';
+  modal.innerHTML = '<div id="half-picker-content" style="background:white;border-radius:8px;max-width:600px;width:100%;max-height:95vh;display:flex;flex-direction:column;"></div>';
   document.body.appendChild(modal);
+  renderHalfPicker();
 }
 
-function updateHalfPicker() {
-  const size = document.getElementById('hp-size').value;
-  const firstId = parseInt(document.getElementById('hp-first').value, 10) || null;
-  const secondId = parseInt(document.getElementById('hp-second').value, 10) || null;
-  halfPickerState = { size, first: firstId, second: secondId };
-  const priceEl = document.getElementById('hp-price');
-  if (!firstId || !secondId) { priceEl.textContent = 'Seleziona due pizze'; priceEl.style.color = '#666'; return; }
-  const first = menuItems.find(m => m.id === firstId);
-  const second = menuItems.find(m => m.id === secondId);
-  const szA = (first.sizes||[]).find(s => s.size === size);
-  const szB = (second.sizes||[]).find(s => s.size === size);
-  if (!szA || !szB) { priceEl.textContent = 'Formato non disponibile per entrambe'; priceEl.style.color = '#d32f2f'; return; }
-  const total = Math.ceil((szA.price_cents + szB.price_cents) / 2);
-  priceEl.textContent = 'Totale: ' + formatPrice(total, settings.valuta || '€');
-  priceEl.style.color = '#e65100';
+function halfSetSlot(slot) {
+  halfPickerState.activeSlot = slot;
+  renderHalfPicker();
+}
+
+function halfSetCategory(catId) {
+  halfPickerState.categoryId = catId;
+  renderHalfPicker();
+}
+
+function halfSetSize(size) {
+  halfPickerState.size = size;
+  renderHalfPicker();
+}
+
+function halfPickPizza(id) {
+  if (halfPickerState.activeSlot === 'first') {
+    halfPickerState.first = id;
+    if (!halfPickerState.second) halfPickerState.activeSlot = 'second';
+  } else {
+    halfPickerState.second = id;
+  }
+  renderHalfPicker();
+}
+
+function halfClearSlot(slot) {
+  halfPickerState[slot] = null;
+  halfPickerState.activeSlot = slot;
+  renderHalfPicker();
+}
+
+function halfPriceFor(menuItemId, size) {
+  const m = menuItems.find(x => x.id === menuItemId);
+  if (!m) return null;
+  const sz = (m.sizes || []).find(s => s.size === size);
+  return sz ? sz.price_cents : null;
+}
+
+function halfCalcPrice() {
+  const { size, first, second } = halfPickerState;
+  if (!first || !second) return null;
+  const szA = halfPriceFor(first, size);
+  const szB = halfPriceFor(second, size);
+  if (szA === null || szB === null) return null;
+  return Math.ceil((szA + szB) / 2);
+}
+
+function renderHalfPicker() {
+  const container = document.getElementById('half-picker-content');
+  if (!container) return;
+  const pizze = menuItems.filter(m => m.is_available && (m.sizes || []).length > 1);
+  const catIds = [];
+  for (const p of pizze) if (p.category_id && catIds.indexOf(p.category_id) === -1) catIds.push(p.category_id);
+  const cats = allCategories.filter(c => catIds.indexOf(c.id) !== -1);
+  if (!halfPickerState.categoryId && cats.length > 0) halfPickerState.categoryId = cats[0].id;
+  const filteredPizze = pizze.filter(p => p.category_id === halfPickerState.categoryId);
+  const first = halfPickerState.first ? menuItems.find(m => m.id === halfPickerState.first) : null;
+  const second = halfPickerState.second ? menuItems.find(m => m.id === halfPickerState.second) : null;
+  const sizeLabels = { baby: 'Baby', normale: 'Normale', maxi: 'Maxi', teglia: 'Teglia' };
+  const firstPrice = first ? halfPriceFor(first.id, halfPickerState.size) : null;
+  const secondPrice = second ? halfPriceFor(second.id, halfPickerState.size) : null;
+  const total = halfCalcPrice();
+  const totalHtml = total !== null ? 'Totale: ' + formatPrice(total, settings.valuta || '€') : 'Seleziona due pizze';
+  const cur = settings.valuta || '€';
+
+  let sizeBtns = '';
+  for (const s of ['baby','normale','maxi','teglia']) {
+    const active = halfPickerState.size === s;
+    sizeBtns += '<button type="button" onclick="halfSetSize(\'' + s + '\')" style="flex:1;padding:0.5rem;border:1px solid ' + (active ? '#e65100' : '#ddd') + ';background:' + (active ? '#e65100' : 'white') + ';color:' + (active ? 'white' : '#333') + ';border-radius:4px;cursor:pointer;font-weight:600;font-size:0.85rem;">' + sizeLabels[s] + '</button>';
+  }
+
+  const slot1Active = halfPickerState.activeSlot === 'first';
+  const slot2Active = halfPickerState.activeSlot === 'second';
+  const slot1Html = first ? escapeHtml(first.name) + (firstPrice !== null ? ' · ' + formatPrice(firstPrice, cur) : '') : '<span style="color:#999;font-weight:400;">Tocca per scegliere</span>';
+  const slot2Html = second ? escapeHtml(second.name) + (secondPrice !== null ? ' · ' + formatPrice(secondPrice, cur) : '') : '<span style="color:#999;font-weight:400;">Tocca per scegliere</span>';
+
+  let catBtns = '';
+  for (const cat of cats) {
+    const active = halfPickerState.categoryId === cat.id;
+    catBtns += '<button type="button" onclick="halfSetCategory(' + cat.id + ')" style="white-space:nowrap;padding:0.4rem 0.8rem;border:1px solid ' + (active ? '#e65100' : '#ddd') + ';background:' + (active ? '#e65100' : 'white') + ';color:' + (active ? 'white' : '#333') + ';border-radius:16px;cursor:pointer;font-size:0.8rem;font-weight:600;">' + escapeHtml(cat.name) + '</button>';
+  }
+
+  let pizzaBtns = '';
+  for (const p of filteredPizze) {
+    const price = halfPriceFor(p.id, halfPickerState.size);
+    const inFirst = halfPickerState.first === p.id;
+    const inSecond = halfPickerState.second === p.id;
+    const highlighted = inFirst || inSecond;
+    const bg = highlighted ? '#fff3e0' : 'white';
+    const border = highlighted ? '#e65100' : '#ddd';
+    const priceHtml = price !== null ? '<div style="font-size:0.75rem;color:#666;font-weight:400;margin-top:0.2rem;">' + formatPrice(price, cur) + '</div>' : '';
+    pizzaBtns += '<button type="button" onclick="halfPickPizza(' + p.id + ')" style="padding:0.6rem;border:1px solid ' + border + ';background:' + bg + ';border-radius:6px;cursor:pointer;text-align:left;font-size:0.85rem;font-weight:600;color:#333;">' + escapeHtml(p.name) + priceHtml + '</button>';
+  }
+
+  const canConfirm = total !== null;
+  const btnBg = canConfirm ? '#e65100' : '#ccc';
+  const disabled = canConfirm ? '' : 'disabled';
+
+  container.innerHTML =
+    '<div style="padding:1rem 1.2rem 0.6rem 1.2rem;border-bottom:1px solid #eee;display:flex;justify-content:space-between;align-items:center;">' +
+      '<h3 style="margin:0;">🍕 Metà e metà</h3>' +
+      '<button type="button" onclick="closeHalfPicker()" style="background:none;border:none;font-size:1.5rem;cursor:pointer;color:#666;padding:0;">×</button>' +
+    '</div>' +
+    '<div style="overflow-y:auto;flex:1;padding:0.8rem 1.2rem;">' +
+      '<label style="font-weight:600;font-size:0.85rem;color:#444;">Formato</label>' +
+      '<div style="display:flex;gap:0.3rem;margin-bottom:0.8rem;margin-top:0.2rem;">' + sizeBtns + '</div>' +
+      '<div style="display:flex;gap:0.4rem;margin-bottom:0.8rem;">' +
+        '<div onclick="halfSetSlot(\'first\')" style="flex:1;padding:0.6rem;border:2px solid ' + (slot1Active ? '#e65100' : '#ddd') + ';border-radius:6px;cursor:pointer;background:' + (slot1Active ? '#fff3e0' : 'white') + ';min-height:55px;">' +
+          '<div style="font-size:0.7rem;font-weight:700;color:#666;text-transform:uppercase;margin-bottom:0.2rem;">Prima metà</div>' +
+          '<div style="font-weight:600;font-size:0.9rem;">' + slot1Html + '</div>' +
+        '</div>' +
+        '<div onclick="halfSetSlot(\'second\')" style="flex:1;padding:0.6rem;border:2px solid ' + (slot2Active ? '#e65100' : '#ddd') + ';border-radius:6px;cursor:pointer;background:' + (slot2Active ? '#fff3e0' : 'white') + ';min-height:55px;">' +
+          '<div style="font-size:0.7rem;font-weight:700;color:#666;text-transform:uppercase;margin-bottom:0.2rem;">Seconda metà</div>' +
+          '<div style="font-weight:600;font-size:0.9rem;">' + slot2Html + '</div>' +
+        '</div>' +
+      '</div>' +
+      '<div style="font-size:0.75rem;font-weight:700;color:#666;text-transform:uppercase;margin-bottom:0.3rem;">Categorie</div>' +
+      '<div style="display:flex;gap:0.3rem;overflow-x:auto;padding-bottom:0.4rem;margin-bottom:0.6rem;">' + catBtns + '</div>' +
+      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:0.4rem;">' + pizzaBtns + '</div>' +
+    '</div>' +
+    '<div style="padding:0.8rem 1.2rem;border-top:1px solid #eee;background:white;border-radius:0 0 8px 8px;">' +
+      '<div style="font-size:1.1rem;font-weight:700;text-align:center;margin-bottom:0.6rem;color:' + (canConfirm ? '#e65100' : '#666') + ';">' + totalHtml + '</div>' +
+      '<div style="display:flex;gap:0.5rem;">' +
+        '<button type="button" onclick="closeHalfPicker()" style="background:#999;flex:1;padding:0.7rem;border:none;border-radius:4px;color:white;cursor:pointer;">Annulla</button>' +
+        '<button type="button" onclick="confirmHalfOrder()" style="background:' + btnBg + ';flex:2;padding:0.7rem;border:none;border-radius:4px;color:white;cursor:pointer;font-weight:600;" ' + disabled + '>Aggiungi al carrello</button>' +
+      '</div>' +
+    '</div>';
 }
 
 function closeHalfPicker() {
