@@ -31,7 +31,11 @@ function renderMenu() {
   for (const [cat, items] of Object.entries(byCategory)) {
     html += `<div class="section"><h2>${escapeHtml(cat)}</h2>`;
     for (const it of items) {
-      const prezzo = formatPrice(it.price_cents, currentSettings.valuta || '€');
+      const sizesArr = it.sizes || [];
+      const labels = { baby: 'Baby', normale: 'Normale', maxi: 'Maxi', teglia: 'Teglia' };
+      const prezzo = sizesArr.length > 0
+        ? sizesArr.map(s => `<div style="font-size:0.8rem; white-space:nowrap;"><span style="color:#666;">${labels[s.size] || s.size}:</span> ${formatPrice(s.price_cents, currentSettings.valuta || '€')}</div>`).join('')
+        : formatPrice(it.price_cents, currentSettings.valuta || '€');
       const esaurito = !it.is_available;
       html += `
         <div style="display:flex; justify-content:space-between; align-items:center; padding:0.7rem 0; border-bottom:1px solid var(--colore-bordo); gap:0.5rem; flex-wrap:wrap;">
@@ -40,7 +44,7 @@ function renderMenu() {
             ${esaurito ? '<span style="background:#ffebee; color:#d32f2f; padding:0.1rem 0.4rem; border-radius:4px; font-size:0.75rem; margin-left:0.4rem;">ESAURITO</span>' : ''}
             <div style="color:#666; font-size:0.88rem;">${escapeHtml(it.description || '')}</div>
           </div>
-          <div style="font-weight:600; white-space:nowrap;">${prezzo}</div>
+          <div style="font-weight:600;">${prezzo}</div>
           <div style="display:flex; gap:0.3rem; flex-wrap:wrap;">
             <button onclick="openRecipe(${it.id})" style="background:#9c27b0; padding:0.4rem 0.7rem; font-size:0.85rem;">Ricetta</button>
             <button onclick="toggleAvailability(${it.id}, ${it.is_available})" style="background:${esaurito ? '#2e7d32' : '#ff9800'}; padding:0.4rem 0.7rem; font-size:0.85rem;">${esaurito ? 'Riattiva' : 'Esaurito'}</button>
@@ -57,19 +61,34 @@ function renderMenu() {
 async function handleSave(e) {
   e.preventDefault();
   const id = document.getElementById('item-id').value;
-  const priceEuro = parseFloat(document.getElementById('price').value.replace(',', '.'));
-  if (isNaN(priceEuro)) return showMessage('❌ Prezzo non valido.', 'error');
-  const payload = { name: document.getElementById('name').value.trim(), description: document.getElementById('description').value.trim(), price_cents: Math.round(priceEuro * 100), category_id: parseInt(document.getElementById('category').value, 10) || null };
+  const parseEuro = (elId) => { const v = document.getElementById(elId).value.trim(); if (!v) return null; const n = parseFloat(v.replace(',', '.')); return isNaN(n) ? null : Math.round(n * 100); };
+  const pNormale = parseEuro('price-normale');
+  if (pNormale === null) return showMessage('❌ Prezzo normale non valido.', 'error');
+  const pBaby = parseEuro('price-baby');
+  const pMaxi = parseEuro('price-maxi');
+  const pTeglia = parseEuro('price-teglia');
+  const payload = { name: document.getElementById('name').value.trim(), description: document.getElementById('description').value.trim(), price_cents: pNormale, category_id: parseInt(document.getElementById('category').value, 10) || null };
   try {
-    if (id) { await API.put(`/api/menu/${id}`, payload); showMessage('✅ Modificato.', 'success'); }
-    else { await API.post('/api/menu', payload); showMessage('✅ Aggiunto.', 'success'); }
+    let itemId;
+    if (id) { await API.put(`/api/menu/${id}`, payload); itemId = parseInt(id, 10); showMessage('✅ Modificato.', 'success'); }
+    else { const created = await API.post('/api/menu', payload); itemId = created.id; showMessage('✅ Aggiunto.', 'success'); }
+    const sizes = { normale: pNormale };
+    if (pBaby !== null) sizes.baby = pBaby;
+    if (pMaxi !== null) sizes.maxi = pMaxi;
+    if (pTeglia !== null) sizes.teglia = pTeglia;
+    await API.put(`/api/menu/${itemId}/sizes`, { sizes });
     resetForm(); await loadMenu();
   } catch (err) { showMessage('❌ ' + err.message, 'error'); }
 }
 
 function editItem(id) {
   const it = allItems.find(x => x.id === id); if (!it) return;
-  document.getElementById('item-id').value = it.id; document.getElementById('name').value = it.name; document.getElementById('description').value = it.description || ''; document.getElementById('price').value = (it.price_cents / 100).toFixed(2).replace('.', ','); document.getElementById('category').value = it.category_id || '';
+  const sizePrice = (s) => { const z = (it.sizes || []).find(x => x.size === s); return z ? (z.price_cents / 100).toFixed(2).replace('.', ',') : ''; };
+  document.getElementById('item-id').value = it.id; document.getElementById('name').value = it.name; document.getElementById('description').value = it.description || ''; document.getElementById('category').value = it.category_id || '';
+  document.getElementById('price-normale').value = sizePrice('normale') || (it.price_cents / 100).toFixed(2).replace('.', ',');
+  document.getElementById('price-baby').value = sizePrice('baby');
+  document.getElementById('price-maxi').value = sizePrice('maxi');
+  document.getElementById('price-teglia').value = sizePrice('teglia');
   document.getElementById('form-title').textContent = '✏️ Modifica piatto'; document.getElementById('submit-btn').textContent = 'Salva'; document.getElementById('cancel-btn').style.display = 'inline-block'; window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 function resetForm() { document.getElementById('item-form').reset(); document.getElementById('item-id').value = ''; document.getElementById('form-title').textContent = '➕ Aggiungi un piatto'; document.getElementById('submit-btn').textContent = 'Aggiungi piatto'; document.getElementById('cancel-btn').style.display = 'none'; }
