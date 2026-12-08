@@ -176,7 +176,7 @@ function renderCart() {
       <div style="flex: 1; min-width: 120px;">
         <div class="nome" style="font-weight:600; font-size:0.9rem;">${r.secondMenuItem ? '½ ' + escapeHtml(r.menuItem.name) + ' + ½ ' + escapeHtml(r.secondMenuItem.name) : escapeHtml(r.menuItem.name)}${r.size && r.size !== 'normale' ? ' <span style="color:#1976d2;font-size:0.8rem;">(' + ({baby:'Baby',maxi:'Maxi',teglia:'Teglia'}[r.size] || r.size) + ')</span>' : ''}</div>
         <div style="font-size:0.8rem; color:#666;">${formatPrice(price, settings.valuta || '€')} × ${r.quantity}</div>
-        ${r.secondMenuItem ? '' : '<div style="font-size:0.75rem; color:' + (hasMods ? '#9c27b0' : '#1976d2') + '; cursor:pointer;" onclick="openCustomize(\'' + r.cartId + '\')">✏️ ' + (hasMods ? 'Personalizzata' : 'Personalizza') + '</div>'}
+        <div style="font-size:0.75rem; color:${hasMods ? '#9c27b0' : '#1976d2'}; cursor:pointer;" onclick="openCustomize('${r.cartId}')">✏️ ${hasMods ? 'Personalizzata' : 'Personalizza'}</div>
       </div>
       <div style="display:flex; align-items:center; gap:0.2rem;">
         <button class="qty-btn" onclick="changeQty('${r.cartId}', -1)">−</button>
