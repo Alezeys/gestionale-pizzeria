@@ -201,15 +201,29 @@ async function openCustomize(cartId) {
 
 function renderCustomizeOptions(row) {
   const container = document.getElementById('customize-ingredients');
-  container.innerHTML = allIngredients.map(ing => {
+  const selected = [];
+  const others = [];
+  for (const ing of allIngredients) {
     const inRecipe = currentRecipe.find(r => r.ingredient_id === ing.id);
     const mod = row.modifiers.find(m => m.ingredient_id === ing.id);
     const isChecked = inRecipe ? (!mod || mod.action !== 'remove') : (!!mod && mod.action === 'add');
-    return `<label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; padding:0.5rem; border:1px solid #eee; border-radius:4px;">
+    const html = `<label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; padding:0.5rem; border:1px solid #eee; border-radius:4px; background:${isChecked ? '#f3f8ff' : 'white'};">
       <input type="checkbox" data-id="${ing.id}" data-base="${inRecipe ? 'true' : 'false'}" ${isChecked ? 'checked' : ''} style="width:20px; height:20px;">
       <span>${escapeHtml(ing.name)} ${inRecipe ? '<span style="color:#666; font-size:0.8rem;">(Base)</span>' : '<span style="color:#2e7d32; font-weight:600; font-size:0.8rem;">(+1,00 €)</span>'}</span>
     </label>`;
-  }).join('');
+    if (inRecipe || isChecked) selected.push(html);
+    else others.push(html);
+  }
+  let out = '';
+  if (selected.length > 0) {
+    out += '<div style="font-size:0.8rem; font-weight:700; color:#1976d2; text-transform:uppercase; letter-spacing:0.5px; margin-bottom:0.4rem;">✓ Ingredienti della pizza</div>';
+    out += selected.join('');
+  }
+  if (others.length > 0) {
+    out += '<div style="font-size:0.8rem; font-weight:700; color:#666; text-transform:uppercase; letter-spacing:0.5px; margin-top:1rem; margin-bottom:0.4rem;">+ Aggiungi extra (1,00 €)</div>';
+    out += others.join('');
+  }
+  container.innerHTML = out;
 }
 
 function saveCustomization() {
