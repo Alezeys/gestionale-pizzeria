@@ -40,7 +40,7 @@ app.get('/api/health', (req, res) => res.json({ status: 'ok' }));
 function getOrderDetails(orderId) {
   const ordine = db.prepare(`SELECT o.*, c.name AS customer_name, d.name AS driver_name FROM orders o LEFT JOIN customers c ON c.id = o.customer_id LEFT JOIN drivers d ON d.id = o.driver_id WHERE o.id = ? AND o.restaurant_id = 1`).get(orderId);
   if (!ordine) return null;
-  const items = db.prepare(`SELECT oi.id, oi.menu_item_id, mi.name AS menu_item_name, oi.quantity, oi.unit_price_cents, oi.notes FROM order_items oi JOIN menu_items mi ON mi.id = oi.menu_item_id WHERE oi.order_id = ?`).all(orderId);
+  const items = db.prepare(`SELECT oi.id, oi.menu_item_id, mi.name AS menu_item_name, oi.quantity, oi.unit_price_cents, oi.notes, oi.size FROM order_items oi JOIN menu_items mi ON mi.id = oi.menu_item_id WHERE oi.order_id = ?`).all(orderId);
   const getMods = db.prepare(`SELECT m.id, m.action, m.price_adjustment_cents, i.name AS ingredient_name FROM order_item_modifiers m JOIN ingredients i ON i.id = m.ingredient_id WHERE m.order_item_id = ?`);
   for (const item of items) item.modifiers = getMods.all(item.id);
   ordine.items = items;
@@ -157,9 +157,10 @@ app.patch('/api/categories/:id/move', requireRole(['admin']), (req, res) => {
   res.json({ success: true });
 });
 
-app.get('/api/menu', (req, res) => { res.json(db.prepare(`SELECT m.*, c.name AS category_name FROM menu_items m LEFT JOIN categories c ON c.id = m.category_id WHERE m.restaurant_id = 1 ORDER BY c.sort_order ASC, m.name ASC`).all()); });
+app.get('/api/menu', (req, res) => { const items = db.prepare(`SELECT m.*, c.name AS category_name FROM menu_items m LEFT JOIN categories c ON c.id = m.category_id WHERE m.restaurant_id = 1 ORDER BY c.sort_order ASC, m.name ASC`).all(); const getSizes = db.prepare(`SELECT size, price_cents, is_available FROM menu_item_sizes WHERE menu_item_id = ? ORDER BY CASE size WHEN 'baby' THEN 1 WHEN 'normale' THEN 2 WHEN 'maxi' THEN 3 WHEN 'teglia' THEN 4 END`); for (const it of items) it.sizes = getSizes.all(it.id); res.json(items); });
 app.post('/api/menu', requireRole(['admin']), (req, res) => { const i = db.prepare(`INSERT INTO menu_items (name, description, price_cents, category_id, restaurant_id) VALUES (?, ?, ?, ?, 1)`).run(req.body.name.trim(), req.body.description || null, Math.round(req.body.price_cents), req.body.category_id || null); res.status(201).json(db.prepare('SELECT * FROM menu_items WHERE id = ?').get(i.lastInsertRowid)); });
 app.put('/api/menu/:id', requireRole(['admin']), (req, res) => { db.prepare(`UPDATE menu_items SET name = ?, description = ?, price_cents = ?, category_id = ? WHERE id = ?`).run(req.body.name.trim(), req.body.description || null, Math.round(req.body.price_cents), req.body.category_id || null, parseInt(req.params.id, 10)); res.json({ success: true }); });
+app.put('/api/menu/:id/sizes', requireRole(['admin']), (req, res) => { const id = parseInt(req.params.id, 10); const sizes = req.body.sizes; if (!sizes || typeof sizes !== 'object') return res.status(400).json({ error: 'sizes obbligatorio.' }); const valid = ['baby', 'normale', 'maxi', 'teglia']; try { db.transaction(() => { for (const size of valid) { if (sizes[size] === undefined) continue; const price = Math.round(sizes[size]); if (isNaN(price) || price < 0) throw new Error('Prezzo non valido per ' + size); const ex = db.prepare('SELECT id FROM menu_item_sizes WHERE menu_item_id = ? AND size = ?').get(id, size); if (ex) db.prepare('UPDATE menu_item_sizes SET price_cents = ? WHERE id = ?').run(price, ex.id); else db.prepare('INSERT INTO menu_item_sizes (restaurant_id, menu_item_id, size, price_cents) VALUES (1, ?, ?, ?)').run(id, size, price); } })(); res.json({ success: true }); } catch (e) { res.status(400).json({ error: e.message }); } });
 app.patch('/api/menu/:id/availability', (req, res) => { db.prepare(`UPDATE menu_items SET is_available = ? WHERE id = ?`).run(req.body.is_available ? 1 : 0, parseInt(req.params.id, 10)); res.json({ success: true }); });
 app.delete('/api/menu/:id', requireRole(['admin']), (req, res) => { try { db.prepare(`DELETE FROM menu_items WHERE id = ?`).run(parseInt(req.params.id, 10)); res.json({ success: true }); } catch(e) { res.status(409).json({ error: 'Piatto ordinato, non eliminabile.' }); } });
 
@@ -190,11 +191,15 @@ app.post('/api/orders', requireRole(['admin', 'cassa']), (req, res) => {
     if (!TIPI_VALIDI.includes(order_type) || !Array.isArray(items) || items.length === 0) return res.status(400).json({ error: 'Dati non validi.' });
     if (!scheduled_for) return res.status(400).json({ error: 'Orario (scheduled_for) obbligatorio.' });
     const getMenuItem = db.prepare(`SELECT id, name, price_cents, is_available FROM menu_items WHERE id = ?`);
+    const getSize = db.prepare(`SELECT price_cents, is_available FROM menu_item_sizes WHERE menu_item_id = ? AND size = ?`);
     let total_cents = 0; const righePronte = [];
     for (const it of items) {
       const piatto = getMenuItem.get(it.menu_item_id);
       if (!piatto || !piatto.is_available) return res.status(400).json({ error: `Piatto non disponibile.` });
-      let prezzoUnitario = piatto.price_cents; const modifiers = [];
+      const size = it.size || 'normale';
+      const sizeRow = getSize.get(it.menu_item_id, size);
+      if (!sizeRow || !sizeRow.is_available) return res.status(400).json({ error: `Formato ${size} non disponibile per ${piatto.name}.` });
+      let prezzoUnitario = sizeRow.price_cents; const modifiers = [];
       if (Array.isArray(it.modifiers)) {
         for (const mod of it.modifiers) {
           const ing = db.prepare('SELECT id FROM ingredients WHERE id = ?').get(mod.ingredient_id);
@@ -204,16 +209,16 @@ app.post('/api/orders', requireRole(['admin', 'cassa']), (req, res) => {
         }
       }
       total_cents += prezzoUnitario * it.quantity;
-      righePronte.push({ menu_item_id: piatto.id, quantity: it.quantity, unit_price_cents: prezzoUnitario, notes: it.notes || null, modifiers });
+      righePronte.push({ menu_item_id: piatto.id, size, quantity: it.quantity, unit_price_cents: prezzoUnitario, notes: it.notes || null, modifiers });
     }
     const orderId = db.transaction(() => {
       const info = db.prepare(`INSERT INTO orders (restaurant_id, customer_id, order_type, status, total_cents, delivery_address, notes, scheduled_for) VALUES (1, ?, ?, 'nuovo', ?, ?, ?, ?)`).run(customer_id || null, order_type, total_cents, delivery_address || null, notes || null, scheduled_for);
-      const insertItem = db.prepare(`INSERT INTO order_items (restaurant_id, order_id, menu_item_id, quantity, unit_price_cents, notes) VALUES (1, ?, ?, ?, ?, ?)`);
+      const insertItem = db.prepare(`INSERT INTO order_items (restaurant_id, order_id, menu_item_id, quantity, unit_price_cents, notes, size) VALUES (1, ?, ?, ?, ?, ?, ?)`);
       const insertModifier = db.prepare(`INSERT INTO order_item_modifiers (restaurant_id, order_item_id, ingredient_id, action, price_adjustment_cents) VALUES (1, ?, ?, ?, ?)`);
       const getRecipe = db.prepare(`SELECT ingredient_id, quantity FROM recipe_items WHERE menu_item_id = ?`);
       const updateStock = db.prepare(`UPDATE ingredients SET stock_quantity = MAX(0, stock_quantity - ?) WHERE id = ?`);
       for (const r of righePronte) {
-        const itemInfo = insertItem.run(info.lastInsertRowid, r.menu_item_id, r.quantity, r.unit_price_cents, r.notes);
+        const itemInfo = insertItem.run(info.lastInsertRowid, r.menu_item_id, r.quantity, r.unit_price_cents, r.notes, r.size);
         for (const mod of r.modifiers) insertModifier.run(itemInfo.lastInsertRowid, mod.ingredient_id, mod.action, mod.price_adjustment_cents);
         const recipe = getRecipe.all(r.menu_item_id);
         for (const ing of recipe) {
