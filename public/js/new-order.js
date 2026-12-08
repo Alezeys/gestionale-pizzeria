@@ -161,7 +161,26 @@ function closeSizePicker() {
 }
 
 function changeQty(cartId, delta) { const row = cart.find(r => r.cartId === cartId); if (!row) return; row.quantity += delta; if (row.quantity <= 0) cart = cart.filter(r => r.cartId !== cartId); renderCart(); }
-function getRowPrice(row) { let p = row.sizePrice || row.menuItem.price_cents; for (const m of row.modifiers) p += m.price_adjustment_cents; return p; }
+function getRowPrice(row) {
+  // Half: ricalcola la media ceil con i modifier (coerente col backend)
+  if (row.secondMenuItem) {
+    const szA = (row.menuItem.sizes || []).find(s => s.size === row.size);
+    const szB = (row.secondMenuItem.sizes || []).find(s => s.size === row.size);
+    if (!szA || !szB) return row.sizePrice || 0;
+    let priceA = szA.price_cents;
+    let priceB = szB.price_cents;
+    for (const m of row.modifiers) {
+      if (m.action !== 'add') continue;
+      if (m.half === 'first') priceA += m.price_adjustment_cents;
+      else if (m.half === 'second') priceB += m.price_adjustment_cents;
+      else priceA += m.price_adjustment_cents, priceB += m.price_adjustment_cents;
+    }
+    return Math.ceil((priceA + priceB) / 2);
+  }
+  let p = row.sizePrice || row.menuItem.price_cents;
+  for (const m of row.modifiers) p += m.price_adjustment_cents;
+  return p;
+}
 function cartTotalCents() { return cart.reduce((s, r) => s + getRowPrice(r) * r.quantity, 0); }
 
 function renderCart() {
