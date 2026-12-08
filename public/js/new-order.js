@@ -117,7 +117,8 @@ function renderMenu() {
   let disponibili = menuItems.filter(m => m.is_available);
   if (activeCategoryId !== null) disponibili = disponibili.filter(m => m.category_id === activeCategoryId);
   if (disponibili.length === 0) { grid.innerHTML = '<p style="color:#666;">Nessun piatto in questa categoria.</p>'; return; }
-  grid.innerHTML = disponibili.map(m => {
+  const halfBtn = '<button type="button" class="menu-tile" onclick="openHalfPicker()" style="background:linear-gradient(45deg,#e65100,#f57c00);color:white;font-weight:700;"><span class="nome">🍕 Metà e metà</span><span class="prezzo">Scegli 2 pizze</span></button>';
+  grid.innerHTML = halfBtn + disponibili.map(m => {
     const sizes = m.sizes || [];
     const minPrice = sizes.length > 0 ? Math.min(...sizes.map(s => s.price_cents)) : m.price_cents;
     const priceLabel = sizes.length > 1 ? `da ${formatPrice(minPrice, settings.valuta || '€')}` : formatPrice(minPrice, settings.valuta || '€');
@@ -173,9 +174,9 @@ function renderCart() {
     const price = getRowPrice(r); const hasMods = r.modifiers.length > 0;
     return `<div class="cart-row" style="flex-wrap: wrap;">
       <div style="flex: 1; min-width: 120px;">
-        <div class="nome" style="font-weight:600; font-size:0.9rem;">${escapeHtml(r.menuItem.name)}${r.size && r.size !== 'normale' ? ' <span style="color:#1976d2;font-size:0.8rem;">(' + ({baby:'Baby',maxi:'Maxi',teglia:'Teglia'}[r.size] || r.size) + ')</span>' : ''}</div>
+        <div class="nome" style="font-weight:600; font-size:0.9rem;">${r.secondMenuItem ? '½ ' + escapeHtml(r.menuItem.name) + ' + ½ ' + escapeHtml(r.secondMenuItem.name) : escapeHtml(r.menuItem.name)}${r.size && r.size !== 'normale' ? ' <span style="color:#1976d2;font-size:0.8rem;">(' + ({baby:'Baby',maxi:'Maxi',teglia:'Teglia'}[r.size] || r.size) + ')</span>' : ''}</div>
         <div style="font-size:0.8rem; color:#666;">${formatPrice(price, settings.valuta || '€')} × ${r.quantity}</div>
-        <div style="font-size:0.75rem; color:${hasMods ? '#9c27b0' : '#1976d2'}; cursor:pointer;" onclick="openCustomize('${r.cartId}')">✏️ ${hasMods ? 'Personalizzata' : 'Personalizza'}</div>
+        ${r.secondMenuItem ? '' : '<div style="font-size:0.75rem; color:' + (hasMods ? '#9c27b0' : '#1976d2') + '; cursor:pointer;" onclick="openCustomize(\'' + r.cartId + '\')">✏️ ' + (hasMods ? 'Personalizzata' : 'Personalizza') + '</div>'}
       </div>
       <div style="display:flex; align-items:center; gap:0.2rem;">
         <button class="qty-btn" onclick="changeQty('${r.cartId}', -1)">−</button>
@@ -299,7 +300,7 @@ async function createOrder() {
   const delivery_address = document.getElementById('delivery-address').value.trim() || null;
   const notes = document.getElementById('order-notes').value.trim() || null;
   if (orderType === 'consegna' && !delivery_address && !customer_id) return showMessage('❌ Per una consegna serve l\'indirizzo.', 'error');
-  const payload = { customer_id: customer_id ? parseInt(customer_id, 10) : null, order_type: orderType, delivery_address, notes, scheduled_for: selectedSlot.scheduled_for, items: cart.map(r => ({ menu_item_id: r.menuItem.id, size: r.size || 'normale', quantity: r.quantity, notes: r.notes || null, modifiers: r.modifiers })) };
+  const payload = { customer_id: customer_id ? parseInt(customer_id, 10) : null, order_type: orderType, delivery_address, notes, scheduled_for: selectedSlot.scheduled_for, items: cart.map(r => ({ menu_item_id: r.menuItem.id, second_menu_item_id: r.secondMenuItem ? r.secondMenuItem.id : null, size: r.size || 'normale', quantity: r.quantity, notes: r.notes || null, modifiers: r.modifiers })) };
   try {
     const created = await API.post('/api/orders', payload);
     showMessage(`✅ Ordine #${created.id} per le ${selectedSlot.time}! Totale: ${formatPrice(created.total_cents, settings.valuta || '€')}`, 'success');
@@ -313,3 +314,79 @@ async function createOrder() {
 function showMessage(text, type) { const box = document.getElementById('message-box'); box.innerHTML = `<div class="message ${type}">${text}</div>`; setTimeout(() => { box.innerHTML = ''; }, 6000); }
 function escapeHtml(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 initNewOrder();
+
+// ---- METÀ E METÀ ----
+let halfPickerState = { size: 'normale', first: null, second: null };
+
+function openHalfPicker() {
+  halfPickerState = { size: 'normale', first: null, second: null };
+  const pizze = menuItems.filter(m => m.is_available && (m.sizes || []).length > 0);
+  const opts = pizze.map(m => `<option value="${m.id}">${escapeHtml(m.name)}</option>`).join('');
+  const modal = document.createElement('div');
+  modal.id = 'half-picker-modal';
+  modal.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.5);z-index:3000;display:flex;align-items:center;justify-content:center;overflow-y:auto;padding:1rem;';
+  modal.innerHTML = `<div style="background:white;padding:1.5rem;border-radius:8px;max-width:500px;width:100%;max-height:90vh;overflow-y:auto;">
+    <h3 style="margin-top:0;">🍕 Metà e metà</h3>
+    <p style="color:#666;font-size:0.9rem;margin-top:0;">Prezzo = media delle 2 pizze, arrotondata per eccesso.</p>
+    <label style="font-weight:600;font-size:0.9rem;">Formato</label>
+    <select id="hp-size" onchange="updateHalfPicker()" style="width:100%;padding:0.6rem;border:1px solid #ccc;border-radius:4px;margin-bottom:0.8rem;font-size:1rem;">
+      <option value="normale">Normale</option>
+      <option value="baby">Baby</option>
+      <option value="maxi">Maxi</option>
+      <option value="teglia">Teglia</option>
+    </select>
+    <label style="font-weight:600;font-size:0.9rem;">Prima pizza</label>
+    <select id="hp-first" onchange="updateHalfPicker()" style="width:100%;padding:0.6rem;border:1px solid #ccc;border-radius:4px;margin-bottom:0.8rem;font-size:1rem;">
+      <option value="">Scegli...</option>${opts}
+    </select>
+    <label style="font-weight:600;font-size:0.9rem;">Seconda pizza</label>
+    <select id="hp-second" onchange="updateHalfPicker()" style="width:100%;padding:0.6rem;border:1px solid #ccc;border-radius:4px;margin-bottom:0.8rem;font-size:1rem;">
+      <option value="">Scegli...</option>${opts}
+    </select>
+    <div id="hp-price" style="font-size:1.2rem;font-weight:600;text-align:center;padding:0.8rem;background:#fafafa;border-radius:4px;margin-bottom:1rem;color:#666;">Seleziona due pizze</div>
+    <div style="display:flex;gap:0.5rem;">
+      <button type="button" onclick="closeHalfPicker()" style="background:#999;flex:1;padding:0.8rem;border:none;border-radius:4px;color:white;cursor:pointer;">Annulla</button>
+      <button type="button" onclick="confirmHalfOrder()" style="background:#e65100;flex:2;padding:0.8rem;border:none;border-radius:4px;color:white;cursor:pointer;font-weight:600;">Aggiungi al carrello</button>
+    </div>
+  </div>`;
+  document.body.appendChild(modal);
+}
+
+function updateHalfPicker() {
+  const size = document.getElementById('hp-size').value;
+  const firstId = parseInt(document.getElementById('hp-first').value, 10) || null;
+  const secondId = parseInt(document.getElementById('hp-second').value, 10) || null;
+  halfPickerState = { size, first: firstId, second: secondId };
+  const priceEl = document.getElementById('hp-price');
+  if (!firstId || !secondId) { priceEl.textContent = 'Seleziona due pizze'; priceEl.style.color = '#666'; return; }
+  const first = menuItems.find(m => m.id === firstId);
+  const second = menuItems.find(m => m.id === secondId);
+  const szA = (first.sizes||[]).find(s => s.size === size);
+  const szB = (second.sizes||[]).find(s => s.size === size);
+  if (!szA || !szB) { priceEl.textContent = 'Formato non disponibile per entrambe'; priceEl.style.color = '#d32f2f'; return; }
+  const total = Math.ceil((szA.price_cents + szB.price_cents) / 2);
+  priceEl.textContent = 'Totale: ' + formatPrice(total, settings.valuta || '€');
+  priceEl.style.color = '#e65100';
+}
+
+function closeHalfPicker() {
+  const m = document.getElementById('half-picker-modal');
+  if (m) m.remove();
+}
+
+function confirmHalfOrder() {
+  const size = halfPickerState.size;
+  const firstId = halfPickerState.first;
+  const secondId = halfPickerState.second;
+  if (!firstId || !secondId) return alert('Seleziona due pizze.');
+  const first = menuItems.find(m => m.id === firstId);
+  const second = menuItems.find(m => m.id === secondId);
+  const szA = (first.sizes||[]).find(s => s.size === size);
+  const szB = (second.sizes||[]).find(s => s.size === size);
+  if (!szA || !szB) return alert('Formato non disponibile per entrambe.');
+  const total = Math.ceil((szA.price_cents + szB.price_cents) / 2);
+  cart.push({ cartId: 'c_' + Date.now() + Math.random().toString(36).substr(2, 5), menuItem: first, secondMenuItem: second, size: size, sizePrice: total, quantity: 1, modifiers: [], notes: '' });
+  closeHalfPicker();
+  renderCart();
+}
+
