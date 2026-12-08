@@ -40,8 +40,8 @@ app.get('/api/health', (req, res) => res.json({ status: 'ok' }));
 function getOrderDetails(orderId) {
   const ordine = db.prepare(`SELECT o.*, c.name AS customer_name, d.name AS driver_name FROM orders o LEFT JOIN customers c ON c.id = o.customer_id LEFT JOIN drivers d ON d.id = o.driver_id WHERE o.id = ? AND o.restaurant_id = 1`).get(orderId);
   if (!ordine) return null;
-  const items = db.prepare(`SELECT oi.id, oi.menu_item_id, mi.name AS menu_item_name, oi.quantity, oi.unit_price_cents, oi.notes, oi.size FROM order_items oi JOIN menu_items mi ON mi.id = oi.menu_item_id WHERE oi.order_id = ?`).all(orderId);
-  const getMods = db.prepare(`SELECT m.id, m.action, m.price_adjustment_cents, i.name AS ingredient_name FROM order_item_modifiers m JOIN ingredients i ON i.id = m.ingredient_id WHERE m.order_item_id = ?`);
+  const items = db.prepare(`SELECT oi.id, oi.menu_item_id, mi.name AS menu_item_name, oi.second_menu_item_id, mi2.name AS second_menu_item_name, oi.quantity, oi.unit_price_cents, oi.notes, oi.size FROM order_items oi JOIN menu_items mi ON mi.id = oi.menu_item_id LEFT JOIN menu_items mi2 ON mi2.id = oi.second_menu_item_id WHERE oi.order_id = ?`).all(orderId);
+  const getMods = db.prepare(`SELECT m.id, m.action, m.price_adjustment_cents, m.half, i.name AS ingredient_name FROM order_item_modifiers m JOIN ingredients i ON i.id = m.ingredient_id WHERE m.order_item_id = ?`);
   for (const item of items) item.modifiers = getMods.all(item.id);
   ordine.items = items;
   return ordine;
@@ -217,36 +217,75 @@ app.post('/api/orders', requireRole(['admin', 'cassa']), (req, res) => {
       const size = it.size || 'normale';
       const sizeRow = getSize.get(it.menu_item_id, size);
       if (!sizeRow || !sizeRow.is_available) return res.status(400).json({ error: `Formato ${size} non disponibile per ${piatto.name}.` });
-      let prezzoUnitario = sizeRow.price_cents; const modifiers = [];
+      let prezzoA = sizeRow.price_cents;
+      let prezzoB = null;
+      let secondPiatto = null;
+      if (it.second_menu_item_id) {
+        secondPiatto = getMenuItem.get(it.second_menu_item_id);
+        if (!secondPiatto || !secondPiatto.is_available) return res.status(400).json({ error: `Seconda metà non disponibile.` });
+        const sizeRowB = getSize.get(it.second_menu_item_id, size);
+        if (!sizeRowB || !sizeRowB.is_available) return res.status(400).json({ error: `Formato ${size} non disponibile per ${secondPiatto.name}.` });
+        prezzoB = sizeRowB.price_cents;
+      }
+      // Applica modifiers (con half opzionale)
+      const modifiers = [];
       if (Array.isArray(it.modifiers)) {
         for (const mod of it.modifiers) {
           const ing = db.prepare('SELECT id FROM ingredients WHERE id = ?').get(mod.ingredient_id);
           if (!ing) continue;
-          const adjustment = mod.action === 'add' ? (Math.round(mod.price_adjustment_cents) || 0) : 0;
-          prezzoUnitario += adjustment; modifiers.push({ ingredient_id: mod.ingredient_id, action: mod.action, price_adjustment_cents: adjustment });
+          const half = ['first','second'].includes(mod.half) ? mod.half : 'whole';
+          // Se è metà e metà, l'aggiunta paga metà (arrotondato)
+          let adjustment = 0;
+          if (mod.action === 'add') {
+            const base = Math.round(mod.price_adjustment_cents) || 0;
+            adjustment = (secondPiatto && half !== 'whole') ? Math.round(base / 2) : base;
+          }
+          prezzoA += (half === 'first' || half === 'whole') ? adjustment : 0;
+          if (half === 'second') { /* pagato sulla seconda metà */ }
+          modifiers.push({ ingredient_id: mod.ingredient_id, action: mod.action, price_adjustment_cents: adjustment, half });
         }
       }
+      // Prezzo finale
+      let prezzoUnitario;
+      if (secondPiatto) {
+        const sumA = prezzoA;
+        const sumB = prezzoB + modifiers.filter(m => m.half === 'second' && m.action === 'add').reduce((s, m) => s + m.price_adjustment_cents, 0);
+        prezzoUnitario = Math.ceil((sumA + sumB) / 2);
+      } else {
+        prezzoUnitario = prezzoA;
+      }
       total_cents += prezzoUnitario * it.quantity;
-      righePronte.push({ menu_item_id: piatto.id, size, quantity: it.quantity, unit_price_cents: prezzoUnitario, notes: it.notes || null, modifiers });
+      righePronte.push({ menu_item_id: piatto.id, second_menu_item_id: secondPiatto ? secondPiatto.id : null, size, quantity: it.quantity, unit_price_cents: prezzoUnitario, notes: it.notes || null, modifiers });
     }
     const orderId = db.transaction(() => {
       const info = db.prepare(`INSERT INTO orders (restaurant_id, customer_id, order_type, status, total_cents, delivery_address, notes, scheduled_for) VALUES (1, ?, ?, 'nuovo', ?, ?, ?, ?)`).run(customer_id || null, order_type, total_cents, delivery_address || null, notes || null, scheduled_for);
-      const insertItem = db.prepare(`INSERT INTO order_items (restaurant_id, order_id, menu_item_id, quantity, unit_price_cents, notes, size) VALUES (1, ?, ?, ?, ?, ?, ?)`);
-      const insertModifier = db.prepare(`INSERT INTO order_item_modifiers (restaurant_id, order_item_id, ingredient_id, action, price_adjustment_cents) VALUES (1, ?, ?, ?, ?)`);
+      const insertItem = db.prepare(`INSERT INTO order_items (restaurant_id, order_id, menu_item_id, second_menu_item_id, quantity, unit_price_cents, notes, size) VALUES (1, ?, ?, ?, ?, ?, ?, ?)`);
+      const insertModifier = db.prepare(`INSERT INTO order_item_modifiers (restaurant_id, order_item_id, ingredient_id, action, price_adjustment_cents, half) VALUES (1, ?, ?, ?, ?, ?)`);
       const getRecipe = db.prepare(`SELECT ingredient_id, quantity FROM recipe_items WHERE menu_item_id = ?`);
       const updateStock = db.prepare(`UPDATE ingredients SET stock_quantity = MAX(0, stock_quantity - ?) WHERE id = ?`);
       for (const r of righePronte) {
-        const itemInfo = insertItem.run(info.lastInsertRowid, r.menu_item_id, r.quantity, r.unit_price_cents, r.notes, r.size);
-        for (const mod of r.modifiers) insertModifier.run(itemInfo.lastInsertRowid, mod.ingredient_id, mod.action, mod.price_adjustment_cents);
-        const recipe = getRecipe.all(r.menu_item_id);
-        for (const ing of recipe) {
-          const ingRow = db.prepare('SELECT yield_percent FROM ingredients WHERE id = ?').get(ing.ingredient_id);
-          const yp = (ingRow && ingRow.yield_percent) || 100;
-          const ratio = 100 / yp;
-          let deductQty = ing.quantity * ratio * r.quantity;
-          const modsForIng = r.modifiers.filter(m => m.ingredient_id === ing.ingredient_id);
-          for (const m of modsForIng) { if (m.action === 'add') deductQty += 50 * ratio * r.quantity; if (m.action === 'remove') deductQty -= ing.quantity * ratio * r.quantity; }
-          if (deductQty > 0) updateStock.run(Math.round(deductQty), ing.ingredient_id);
+        const itemInfo = insertItem.run(info.lastInsertRowid, r.menu_item_id, r.second_menu_item_id, r.quantity, r.unit_price_cents, r.notes, r.size);
+        for (const mod of r.modifiers) insertModifier.run(itemInfo.lastInsertRowid, mod.ingredient_id, mod.action, mod.price_adjustment_cents, mod.half || 'whole');
+        // Stock: se metà e metà, deduco metà della ricetta per ogni metà
+        const recipes = [];
+        recipes.push({ menuItemId: r.menu_item_id, multiplier: r.second_menu_item_id ? 0.5 : 1 });
+        if (r.second_menu_item_id) recipes.push({ menuItemId: r.second_menu_item_id, multiplier: 0.5 });
+        for (const rec of recipes) {
+          const recipe = getRecipe.all(rec.menuItemId);
+          for (const ing of recipe) {
+            const ingRow = db.prepare('SELECT yield_percent FROM ingredients WHERE id = ?').get(ing.ingredient_id);
+            const yp = (ingRow && ingRow.yield_percent) || 100;
+            const ratio = 100 / yp;
+            let deductQty = ing.quantity * ratio * r.quantity * rec.multiplier;
+            // Modifiers applicabili a questa metà
+            const halfKey = rec.multiplier === 1 ? 'whole' : (rec.menuItemId === r.menu_item_id ? 'first' : 'second');
+            const modsForIng = r.modifiers.filter(m => m.ingredient_id === ing.ingredient_id && (m.half === halfKey || m.half === 'whole'));
+            for (const m of modsForIng) {
+              if (m.action === 'add') deductQty += 50 * ratio * r.quantity * rec.multiplier;
+              if (m.action === 'remove') deductQty -= ing.quantity * ratio * r.quantity * rec.multiplier;
+            }
+            if (deductQty > 0) updateStock.run(Math.round(deductQty), ing.ingredient_id);
+          }
         }
       }
       return info.lastInsertRowid;
