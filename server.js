@@ -162,7 +162,23 @@ app.post('/api/menu', requireRole(['admin']), (req, res) => { const i = db.prepa
 app.put('/api/menu/:id', requireRole(['admin']), (req, res) => { db.prepare(`UPDATE menu_items SET name = ?, description = ?, price_cents = ?, category_id = ? WHERE id = ?`).run(req.body.name.trim(), req.body.description || null, Math.round(req.body.price_cents), req.body.category_id || null, parseInt(req.params.id, 10)); res.json({ success: true }); });
 app.put('/api/menu/:id/sizes', requireRole(['admin']), (req, res) => { const id = parseInt(req.params.id, 10); const sizes = req.body.sizes; if (!sizes || typeof sizes !== 'object') return res.status(400).json({ error: 'sizes obbligatorio.' }); const valid = ['baby', 'normale', 'maxi', 'teglia']; try { db.transaction(() => { for (const size of valid) { if (sizes[size] === undefined) continue; const price = Math.round(sizes[size]); if (isNaN(price) || price < 0) throw new Error('Prezzo non valido per ' + size); const ex = db.prepare('SELECT id FROM menu_item_sizes WHERE menu_item_id = ? AND size = ?').get(id, size); if (ex) db.prepare('UPDATE menu_item_sizes SET price_cents = ? WHERE id = ?').run(price, ex.id); else db.prepare('INSERT INTO menu_item_sizes (restaurant_id, menu_item_id, size, price_cents) VALUES (1, ?, ?, ?)').run(id, size, price); } })(); res.json({ success: true }); } catch (e) { res.status(400).json({ error: e.message }); } });
 app.patch('/api/menu/:id/availability', (req, res) => { db.prepare(`UPDATE menu_items SET is_available = ? WHERE id = ?`).run(req.body.is_available ? 1 : 0, parseInt(req.params.id, 10)); res.json({ success: true }); });
-app.delete('/api/menu/:id', requireRole(['admin']), (req, res) => { try { db.prepare(`DELETE FROM menu_items WHERE id = ?`).run(parseInt(req.params.id, 10)); res.json({ success: true }); } catch(e) { res.status(409).json({ error: 'Piatto ordinato, non eliminabile.' }); } });
+app.delete('/api/menu/:id', requireRole(['admin']), (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  try {
+    const activeCount = db.prepare(`SELECT COUNT(*) c FROM order_items oi JOIN orders o ON o.id = oi.order_id WHERE oi.menu_item_id = ? AND o.status != 'annullato'`).get(id).c;
+    if (activeCount > 0) {
+      return res.status(409).json({ error: `Questo piatto è in ${activeCount} ordini attivi. Annulla quegli ordini prima di eliminarlo.` });
+    }
+    db.transaction(() => {
+      db.prepare(`DELETE FROM order_items WHERE menu_item_id = ?`).run(id);
+      db.prepare(`DELETE FROM menu_items WHERE id = ?`).run(id);
+    })();
+    res.json({ success: true });
+  } catch(e) {
+    console.error('DELETE menu error:', e);
+    res.status(500).json({ error: 'Errore eliminazione piatto.' });
+  }
+});
 
 app.get('/api/ingredients', (req, res) => { res.json(db.prepare(`SELECT * FROM ingredients WHERE restaurant_id = 1 ORDER BY name`).all()); });
 app.post('/api/ingredients', requireRole(['admin']), (req, res) => { const yp = Math.round(req.body.yield_percent); const y = (yp >= 1 && yp <= 100) ? yp : 100; const i = db.prepare(`INSERT INTO ingredients (restaurant_id, name, unit, cost_per_unit_cents, low_stock_threshold, yield_percent) VALUES (1, ?, ?, ?, ?, ?)`).run(req.body.name.trim(), req.body.unit || 'g', Math.round(req.body.cost_per_unit_cents), Math.round(req.body.low_stock_threshold) || 1000, y); res.status(201).json(db.prepare('SELECT * FROM ingredients WHERE id = ?').get(i.lastInsertRowid)); });
