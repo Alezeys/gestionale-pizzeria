@@ -29,7 +29,7 @@ function renderOrders(orders) {
     return;
   }
   container.innerHTML = orders.map(o => {
-    const items = o.items.map(i => `<div>${i.quantity}× ${escapeHtml(i.menu_item_name)}</div>`).join('');
+    const items = o.items.map(i => `<div>${i.quantity}× ${escapeHtml(i.menu_item_name)}${i.size && i.size !== 'normale' ? ' <strong>(' + ({baby:'Baby',maxi:'Maxi',teglia:'Teglia'}[i.size] || i.size) + ')</strong>' : ''}</div>`).join('');
     const hasAddress = o.delivery_address && o.delivery_address.trim() !== '';
     const mapsUrl = hasAddress ? buildMapsUrl(o.delivery_address) : null;
     return `

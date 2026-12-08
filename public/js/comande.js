@@ -87,7 +87,7 @@ function generateTicketBody(order) {
       ).join('<br>') + '</div>';
     }
     const nHtml = i.notes ? ` <span class="note">(${escapeHtml(i.notes)})</span>` : '';
-    return `<div class="item"><span class="qty">${i.quantity}×</span> ${escapeHtml(i.menu_item_name)}${nHtml}${mHtml}</div>`;
+    return `<div class="item"><span class="qty">${i.quantity}×</span> ${escapeHtml(i.menu_item_name)}${i.size && i.size !== 'normale' ? ' <span style="font-weight:600;">(' + ({baby:'Baby',maxi:'Maxi',teglia:'Teglia'}[i.size] || i.size) + ')</span>' : ''}${nHtml}${mHtml}</div>`;
   }).join('');
 
   return `<h1>🍕 ORDINE #${order.id}</h1>

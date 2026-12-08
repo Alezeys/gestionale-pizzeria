@@ -35,7 +35,7 @@ function renderOrderCard(order) {
   const timeStr = date.toLocaleDateString('it-IT', { day: '2-digit', month: '2-digit' }) + ' ' + date.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
   const typeLabels = { asporto: '🏃 Asporto', consegna: '🛵 Consegna', al_tavolo: '🍽️ Al tavolo' };
   const typeLabel = typeLabels[order.order_type] || order.order_type;
-  const itemsHtml = order.items.map(i => `<div class="item-line"><span><strong>${i.quantity}×</strong> ${escapeHtml(i.menu_item_name)}</span><span>${formatPrice(i.unit_price_cents * i.quantity, settings.valuta || '€')}</span></div>`).join('');
+  const itemsHtml = order.items.map(i => `<div class="item-line"><span><strong>${i.quantity}×</strong> ${escapeHtml(i.menu_item_name)}${i.size && i.size !== 'normale' ? ' <span style="color:#1976d2;font-size:0.85rem;">(' + ({baby:'Baby',maxi:'Maxi',teglia:'Teglia'}[i.size] || i.size) + ')</span>' : ''}</span><span>${formatPrice(i.unit_price_cents * i.quantity, settings.valuta || '€')}</span></div>`).join('');
   let driverHtml = '';
   if (order.order_type === 'consegna') {
     if (order.status === 'completato' || order.status === 'annullato') {

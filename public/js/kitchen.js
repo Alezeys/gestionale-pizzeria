@@ -68,7 +68,7 @@ function renderCard(order) {
   const itemsHtml = order.items.map(i => {
     let modsHtml = '';
     if (i.modifiers && i.modifiers.length > 0) modsHtml = '<div style="margin-left:1.5rem; margin-top:0.2rem;">' + i.modifiers.map(m => m.action === 'add' ? `<div style="color:#2e7d32; font-weight:700; font-size:0.9rem;">+ EXTRA ${escapeHtml(m.ingredient_name)}</div>` : m.action === 'remove' ? `<div style="color:#d32f2f; font-weight:700; font-size:0.9rem;">- SENZA ${escapeHtml(m.ingredient_name)}</div>` : '').join('') + '</div>';
-    return `<div class="item-row" style="flex-direction: column; align-items: flex-start; padding: 0.5rem 0; border-bottom: 1px dashed #eee;"><div style="display:flex; justify-content:space-between; width:100%;"><span style="font-size:1rem;"><span class="item-qty">${i.quantity}×</span> ${escapeHtml(i.menu_item_name)}</span>${i.notes ? `<span style="color:#d32f2f; font-size:0.85rem; font-style:italic;">(${escapeHtml(i.notes)})</span>` : ''}</div>${modsHtml}</div>`;
+    return `<div class="item-row" style="flex-direction: column; align-items: flex-start; padding: 0.5rem 0; border-bottom: 1px dashed #eee;"><div style="display:flex; justify-content:space-between; width:100%;"><span style="font-size:1rem;"><span class="item-qty">${i.quantity}×</span> ${escapeHtml(i.menu_item_name)}${i.size && i.size !== 'normale' ? ' <span style="color:#1976d2;font-weight:600;font-size:0.85rem;">(' + ({baby:'Baby',maxi:'Maxi',teglia:'Teglia'}[i.size] || i.size) + ')</span>' : ''}</span>${i.notes ? `<span style="color:#d32f2f; font-size:0.85rem; font-style:italic;">(${escapeHtml(i.notes)})</span>` : ''}</div>${modsHtml}</div>`;
   }).join('');
   return `<div class="order-card ${cardCls}">
     <div class="order-header"><span>Ordine #${order.id} ${scheduledBadge(order)}</span><span>${t}</span></div>
@@ -91,7 +91,7 @@ function generateTicketBody(order) {
     let mHtml = '';
     if (i.modifiers && i.modifiers.length > 0) mHtml = '<div class="mods">' + i.modifiers.map(m => m.action === 'add' ? `+ EXTRA ${escapeHtml(m.ingredient_name)}` : m.action === 'remove' ? `- SENZA ${escapeHtml(m.ingredient_name)}` : '').join('<br>') + '</div>';
     const nHtml = i.notes ? ` <span class="note">(${escapeHtml(i.notes)})</span>` : '';
-    return `<div class="item"><span class="qty">${i.quantity}×</span> ${escapeHtml(i.menu_item_name)}${nHtml}${mHtml}</div>`;
+    return `<div class="item"><span class="qty">${i.quantity}×</span> ${escapeHtml(i.menu_item_name)}${i.size && i.size !== 'normale' ? ' <span style="color:#1976d2;font-weight:600;">(' + ({baby:'Baby',maxi:'Maxi',teglia:'Teglia'}[i.size] || i.size) + ')</span>' : ''}${nHtml}${mHtml}</div>`;
   }).join('');
   return `<h1>🍕 ORDINE #${order.id}</h1><div class="meta">${dateStr} · ore ${time}${schedLine}<br><strong>${typeLabel}</strong>${order.customer_name ? '<br>👤 ' + escapeHtml(order.customer_name) : ''}${order.delivery_address ? '<br>📍 ' + escapeHtml(order.delivery_address) : ''}</div><div class="items">${itemsHtml}</div>${order.notes ? '<div class="notes-box">⚠️ NOTE: ' + escapeHtml(order.notes) + '</div>' : ''}<div class="footer">— Comanda #${order.id} —</div>`;
 }
