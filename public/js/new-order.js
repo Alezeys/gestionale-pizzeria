@@ -108,17 +108,50 @@ function renderMenu() {
   let disponibili = menuItems.filter(m => m.is_available);
   if (activeCategoryId !== null) disponibili = disponibili.filter(m => m.category_id === activeCategoryId);
   if (disponibili.length === 0) { grid.innerHTML = '<p style="color:#666;">Nessun piatto in questa categoria.</p>'; return; }
-  grid.innerHTML = disponibili.map(m => `<button type="button" class="menu-tile" onclick="addToCart(${m.id})"><span class="nome">${escapeHtml(m.name)}</span><span class="prezzo">${formatPrice(m.price_cents, settings.valuta || '€')}</span></button>`).join('');
+  grid.innerHTML = disponibili.map(m => {
+    const sizes = m.sizes || [];
+    const minPrice = sizes.length > 0 ? Math.min(...sizes.map(s => s.price_cents)) : m.price_cents;
+    const priceLabel = sizes.length > 1 ? `da ${formatPrice(minPrice, settings.valuta || '€')}` : formatPrice(minPrice, settings.valuta || '€');
+    return `<button type="button" class="menu-tile" onclick="addToCart(${m.id})"><span class="nome">${escapeHtml(m.name)}</span><span class="prezzo">${priceLabel}</span></button>`;
+  }).join('');
 }
 
 function addToCart(id) {
   const item = menuItems.find(m => m.id === id); if (!item) return;
-  cart.push({ cartId: 'c_' + Date.now() + Math.random().toString(36).substr(2, 5), menuItem: item, quantity: 1, modifiers: [], notes: '' });
+  const sizes = item.sizes || [];
+  if (sizes.length > 1) { openSizePicker(id); return; }
+  const size = sizes.length === 1 ? sizes[0].size : 'normale';
+  const sizePrice = sizes.length === 1 ? sizes[0].price_cents : item.price_cents;
+  cart.push({ cartId: 'c_' + Date.now() + Math.random().toString(36).substr(2, 5), menuItem: item, size, sizePrice, quantity: 1, modifiers: [], notes: '' });
   renderCart();
 }
 
+function openSizePicker(itemId) {
+  const item = menuItems.find(m => m.id === itemId); if (!item) return;
+  const sizes = item.sizes || [];
+  const labels = { baby: 'Baby', normale: 'Normale', maxi: 'Maxi', teglia: 'Teglia' };
+  const buttons = sizes.map(s => `<button type="button" onclick="selectSize(${itemId}, '${s.size}', ${s.price_cents})" style="display:flex;justify-content:space-between;align-items:center;width:100%;margin-bottom:0.5rem;padding:1rem;font-size:1rem;background:#1976d2;border:none;border-radius:6px;color:white;cursor:pointer;"><strong>${labels[s.size] || s.size}</strong><span>${formatPrice(s.price_cents, settings.valuta || '€')}</span></button>`).join('');
+  const modal = document.createElement('div');
+  modal.id = 'size-picker-modal';
+  modal.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.5);z-index:2000;display:flex;align-items:center;justify-content:center;';
+  modal.innerHTML = `<div style="background:white;padding:1.5rem;border-radius:8px;max-width:400px;width:90%;"><h3 style="margin-top:0;">Scegli il formato</h3><p style="color:#666;margin-top:0;font-weight:600;">${escapeHtml(item.name)}</p>${buttons}<button type="button" onclick="closeSizePicker()" style="width:100%;padding:0.7rem;background:#999;border:none;border-radius:6px;color:white;cursor:pointer;">Annulla</button></div>`;
+  document.body.appendChild(modal);
+}
+
+function selectSize(itemId, size, priceCents) {
+  closeSizePicker();
+  const item = menuItems.find(m => m.id === itemId); if (!item) return;
+  cart.push({ cartId: 'c_' + Date.now() + Math.random().toString(36).substr(2, 5), menuItem: item, size, sizePrice: priceCents, quantity: 1, modifiers: [], notes: '' });
+  renderCart();
+}
+
+function closeSizePicker() {
+  const m = document.getElementById('size-picker-modal');
+  if (m) m.remove();
+}
+
 function changeQty(cartId, delta) { const row = cart.find(r => r.cartId === cartId); if (!row) return; row.quantity += delta; if (row.quantity <= 0) cart = cart.filter(r => r.cartId !== cartId); renderCart(); }
-function getRowPrice(row) { let p = row.menuItem.price_cents; for (const m of row.modifiers) p += m.price_adjustment_cents; return p; }
+function getRowPrice(row) { let p = row.sizePrice || row.menuItem.price_cents; for (const m of row.modifiers) p += m.price_adjustment_cents; return p; }
 function cartTotalCents() { return cart.reduce((s, r) => s + getRowPrice(r) * r.quantity, 0); }
 
 function renderCart() {
@@ -131,7 +164,7 @@ function renderCart() {
     const price = getRowPrice(r); const hasMods = r.modifiers.length > 0;
     return `<div class="cart-row" style="flex-wrap: wrap;">
       <div style="flex: 1; min-width: 120px;">
-        <div class="nome" style="font-weight:600; font-size:0.9rem;">${escapeHtml(r.menuItem.name)}</div>
+        <div class="nome" style="font-weight:600; font-size:0.9rem;">${escapeHtml(r.menuItem.name)}${r.size && r.size !== 'normale' ? ' <span style="color:#1976d2;font-size:0.8rem;">(' + ({baby:'Baby',maxi:'Maxi',teglia:'Teglia'}[r.size] || r.size) + ')</span>' : ''}</div>
         <div style="font-size:0.8rem; color:#666;">${formatPrice(price, settings.valuta || '€')} × ${r.quantity}</div>
         <div style="font-size:0.75rem; color:${hasMods ? '#9c27b0' : '#1976d2'}; cursor:pointer;" onclick="openCustomize('${r.cartId}')">✏️ ${hasMods ? 'Personalizzata' : 'Personalizza'}</div>
       </div>
@@ -257,7 +290,7 @@ async function createOrder() {
   const delivery_address = document.getElementById('delivery-address').value.trim() || null;
   const notes = document.getElementById('order-notes').value.trim() || null;
   if (orderType === 'consegna' && !delivery_address && !customer_id) return showMessage('❌ Per una consegna serve l\'indirizzo.', 'error');
-  const payload = { customer_id: customer_id ? parseInt(customer_id, 10) : null, order_type: orderType, delivery_address, notes, scheduled_for: selectedSlot.scheduled_for, items: cart.map(r => ({ menu_item_id: r.menuItem.id, quantity: r.quantity, notes: r.notes || null, modifiers: r.modifiers })) };
+  const payload = { customer_id: customer_id ? parseInt(customer_id, 10) : null, order_type: orderType, delivery_address, notes, scheduled_for: selectedSlot.scheduled_for, items: cart.map(r => ({ menu_item_id: r.menuItem.id, size: r.size || 'normale', quantity: r.quantity, notes: r.notes || null, modifiers: r.modifiers })) };
   try {
     const created = await API.post('/api/orders', payload);
     showMessage(`✅ Ordine #${created.id} per le ${selectedSlot.time}! Totale: ${formatPrice(created.total_cents, settings.valuta || '€')}`, 'success');
