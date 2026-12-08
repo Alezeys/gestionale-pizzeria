@@ -1,4 +1,13 @@
 let settings = {};
+
+const ALLERGEN_LABELS = { glutine: 'Glutine', latte: 'Latte', uova: 'Uova', pesce: 'Pesce', arachidi: 'Arachidi', soia: 'Soia', frutta_guscio: 'Frutta a guscio', sedano: 'Sedano', senape: 'Senape', sesamo: 'Sesamo', solfiti: 'Solfiti', lupini: 'Lupini', molluschi: 'Molluschi', crostacei: 'Crostacei' };
+function allergensHtml(str, style) {
+  if (!str || !str.trim()) return '';
+  const items = str.split(';').map(s => s.trim()).filter(Boolean);
+  if (items.length === 0) return '';
+  const labels = items.map(a => ALLERGEN_LABELS[a] || a).join(', ');
+  return `<div style="font-size:0.75rem;color:#d32f2f;${style||''}">⚠️ Allergeni: ${labels}</div>`;
+}
 let menuItems = [];
 let customers = [];
 let allIngredients = [];
@@ -134,7 +143,7 @@ function openSizePicker(itemId) {
   const modal = document.createElement('div');
   modal.id = 'size-picker-modal';
   modal.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.5);z-index:2000;display:flex;align-items:center;justify-content:center;';
-  modal.innerHTML = `<div style="background:white;padding:1.5rem;border-radius:8px;max-width:400px;width:90%;"><h3 style="margin-top:0;">Scegli il formato</h3><p style="color:#666;margin-top:0;font-weight:600;">${escapeHtml(item.name)}</p>${buttons}<button type="button" onclick="closeSizePicker()" style="width:100%;padding:0.7rem;background:#999;border:none;border-radius:6px;color:white;cursor:pointer;">Annulla</button></div>`;
+  modal.innerHTML = `<div style="background:white;padding:1.5rem;border-radius:8px;max-width:400px;width:90%;"><h3 style="margin-top:0;">Scegli il formato</h3><p style="color:#666;margin-top:0;font-weight:600;">${escapeHtml(item.name)}</p>${allergensHtml(item.allergens, 'margin-bottom:0.8rem;')}${buttons}<button type="button" onclick="closeSizePicker()" style="width:100%;padding:0.7rem;background:#999;border:none;border-radius:6px;color:white;cursor:pointer;">Annulla</button></div>`;
   document.body.appendChild(modal);
 }
 

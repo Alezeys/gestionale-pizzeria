@@ -1,4 +1,13 @@
 let currentSettings = {};
+
+const ALLERGEN_LABELS = { glutine: 'Glutine', latte: 'Latte', uova: 'Uova', pesce: 'Pesce', arachidi: 'Arachidi', soia: 'Soia', frutta_guscio: 'Frutta a guscio', sedano: 'Sedano', senape: 'Senape', sesamo: 'Sesamo', solfiti: 'Solfiti', lupini: 'Lupini', molluschi: 'Molluschi', crostacei: 'Crostacei' };
+function allergensHtml(str, style) {
+  if (!str || !str.trim()) return '';
+  const items = str.split(';').map(s => s.trim()).filter(Boolean);
+  if (items.length === 0) return '';
+  const labels = items.map(a => ALLERGEN_LABELS[a] || a).join(', ');
+  return `<div style="font-size:0.75rem;color:#d32f2f;${style||''}">⚠️ Allergeni: ${labels}</div>`;
+}
 let allItems = [];
 let allIngredients = [];
 let allCategories = [];
@@ -43,6 +52,7 @@ function renderMenu() {
             <strong>${escapeHtml(it.name)}</strong>
             ${esaurito ? '<span style="background:#ffebee; color:#d32f2f; padding:0.1rem 0.4rem; border-radius:4px; font-size:0.75rem; margin-left:0.4rem;">ESAURITO</span>' : ''}
             <div style="color:#666; font-size:0.88rem;">${escapeHtml(it.description || '')}</div>
+            ${allergensHtml(it.allergens)}
           </div>
           <div style="font-weight:600;">${prezzo}</div>
           <div style="display:flex; gap:0.3rem; flex-wrap:wrap;">
