@@ -157,7 +157,7 @@ app.patch('/api/categories/:id/move', requireRole(['admin']), (req, res) => {
   res.json({ success: true });
 });
 
-app.get('/api/menu', (req, res) => { const items = db.prepare(`SELECT m.*, c.name AS category_name FROM menu_items m LEFT JOIN categories c ON c.id = m.category_id WHERE m.restaurant_id = 1 ORDER BY c.sort_order ASC, m.name ASC`).all(); const getSizes = db.prepare(`SELECT size, price_cents, is_available FROM menu_item_sizes WHERE menu_item_id = ? ORDER BY CASE size WHEN 'baby' THEN 1 WHEN 'normale' THEN 2 WHEN 'maxi' THEN 3 WHEN 'teglia' THEN 4 END`); for (const it of items) it.sizes = getSizes.all(it.id); res.json(items); });
+app.get('/api/menu', (req, res) => { const includeArchived = req.query.include_archived === '1'; const items = db.prepare(`SELECT m.*, c.name AS category_name FROM menu_items m LEFT JOIN categories c ON c.id = m.category_id WHERE m.restaurant_id = 1 AND (? OR m.is_archived = 0) ORDER BY c.sort_order ASC, m.name ASC`).all(includeArchived ? 1 : 0); const getSizes = db.prepare(`SELECT size, price_cents, is_available FROM menu_item_sizes WHERE menu_item_id = ? ORDER BY CASE size WHEN 'baby' THEN 1 WHEN 'normale' THEN 2 WHEN 'maxi' THEN 3 WHEN 'teglia' THEN 4 END`); for (const it of items) it.sizes = getSizes.all(it.id); res.json(items); });
 app.post('/api/menu', requireRole(['admin']), (req, res) => { const i = db.prepare(`INSERT INTO menu_items (name, description, price_cents, category_id, restaurant_id) VALUES (?, ?, ?, ?, 1)`).run(req.body.name.trim(), req.body.description || null, Math.round(req.body.price_cents), req.body.category_id || null); res.status(201).json(db.prepare('SELECT * FROM menu_items WHERE id = ?').get(i.lastInsertRowid)); });
 app.put('/api/menu/:id', requireRole(['admin']), (req, res) => { db.prepare(`UPDATE menu_items SET name = ?, description = ?, price_cents = ?, category_id = ? WHERE id = ?`).run(req.body.name.trim(), req.body.description || null, Math.round(req.body.price_cents), req.body.category_id || null, parseInt(req.params.id, 10)); res.json({ success: true }); });
 app.put('/api/menu/:id/sizes', requireRole(['admin']), (req, res) => { const id = parseInt(req.params.id, 10); const sizes = req.body.sizes; if (!sizes || typeof sizes !== 'object') return res.status(400).json({ error: 'sizes obbligatorio.' }); const valid = ['baby', 'normale', 'maxi', 'teglia']; try { db.transaction(() => { for (const size of valid) { if (sizes[size] === undefined) continue; const price = Math.round(sizes[size]); if (isNaN(price) || price < 0) throw new Error('Prezzo non valido per ' + size); const ex = db.prepare('SELECT id FROM menu_item_sizes WHERE menu_item_id = ? AND size = ?').get(id, size); if (ex) db.prepare('UPDATE menu_item_sizes SET price_cents = ? WHERE id = ?').run(price, ex.id); else db.prepare('INSERT INTO menu_item_sizes (restaurant_id, menu_item_id, size, price_cents) VALUES (1, ?, ?, ?)').run(id, size, price); } })(); res.json({ success: true }); } catch (e) { res.status(400).json({ error: e.message }); } });
@@ -165,18 +165,20 @@ app.patch('/api/menu/:id/availability', (req, res) => { db.prepare(`UPDATE menu_
 app.delete('/api/menu/:id', requireRole(['admin']), (req, res) => {
   const id = parseInt(req.params.id, 10);
   try {
-    const activeCount = db.prepare(`SELECT COUNT(*) c FROM order_items oi JOIN orders o ON o.id = oi.order_id WHERE oi.menu_item_id = ? AND o.status != 'annullato'`).get(id).c;
+    const activeCount = db.prepare(`SELECT COUNT(*) c FROM order_items oi JOIN orders o ON o.id = oi.order_id WHERE oi.menu_item_id = ? AND o.status IN ('nuovo','in_preparazione','pronto','in_consegna')`).get(id).c;
     if (activeCount > 0) {
-      return res.status(409).json({ error: `Questo piatto è in ${activeCount} ordini attivi. Annulla quegli ordini prima di eliminarlo.` });
+      return res.status(409).json({ error: `Questo piatto è in ${activeCount} ordini in corso. Completa o annulla quegli ordini prima di rimuoverlo.` });
     }
-    db.transaction(() => {
-      db.prepare(`DELETE FROM order_items WHERE menu_item_id = ?`).run(id);
-      db.prepare(`DELETE FROM menu_items WHERE id = ?`).run(id);
-    })();
-    res.json({ success: true });
+    const totalOrders = db.prepare(`SELECT COUNT(*) c FROM order_items WHERE menu_item_id = ?`).get(id).c;
+    if (totalOrders > 0) {
+      db.prepare(`UPDATE menu_items SET is_archived = 1, is_available = 0 WHERE id = ?`).run(id);
+      return res.json({ success: true, archived: true, message: 'Piatto archiviato: rimosso dal menù ma resta nello storico ordini.' });
+    }
+    db.prepare(`DELETE FROM menu_items WHERE id = ?`).run(id);
+    res.json({ success: true, deleted: true });
   } catch(e) {
     console.error('DELETE menu error:', e);
-    res.status(500).json({ error: 'Errore eliminazione piatto.' });
+    res.status(500).json({ error: 'Errore rimozione piatto.' });
   }
 });
 
