@@ -1,0 +1,17 @@
+categoria,nome,descrizione,baby,normale,maxi,teglia,allergeni,ingredienti
+Pizze Classiche,4 Formaggi,Mozzarella Provola Affumicata Gorgonzola Grana Padano,4.50,9.00,19.00,29.00,glutine;latte,Mozzarella:100;Provola Affumicata:50;Gorgonzola:50;Grana Padano:30
+Pizze Classiche,4 Stagioni,Pomodoro Mozzarella Prosciutto Cotto Carciofini Funghi Champignon Olive,4.25,8.50,18.00,28.00,glutine;latte;solfiti,Pomodoro:80;Mozzarella:100;Prosciutto Cotto:60;Carciofini:40;Funghi Champignon:50;Olive:30
+Pizze Classiche,Americana,Pomodoro Mozzarella Würstel Patatine,3.50,7.00,15.00,23.00,glutine;latte;solfiti,Pomodoro:80;Mozzarella:100;Würstel:50;Patatine:50
+Pizze Classiche,Arrabbiata,Pomodoro Mozzarella Salame Piccante Cipolletta Olive Peperoncino,4.00,8.00,17.00,28.00,glutine;latte;solfiti,Pomodoro:80;Mozzarella:100;Salame Piccante:50;Cipolletta:30;Olive:30;Peperoncino:5
+Pizze Classiche,Biancaneve,Mozzarella Olio EVO,2.50,5.00,11.00,17.00,glutine;latte,Mozzarella:120;Olio EVO:10
+Pizze Classiche,Bufalina,Pomodoro Mozzarella di Bufala Basilico,4.50,9.00,19.00,29.00,glutine;latte,Pomodoro:80;Mozzarella di Bufala:100;Basilico:5
+Pizze Classiche,Caprese,Pomodoro Ciliegino Mozzarella di Bufala Basilico,4.50,9.00,19.00,29.00,glutine;latte,Pomodoro:60;Ciliegino:60;Mozzarella di Bufala:100;Basilico:5
+Pizze Classiche,Capricciosa,Pomodoro Mozzarella Funghi Champignon Prosciutto Cotto Uovo,4.50,9.00,19.00,29.00,glutine;latte;uova;solfiti,Pomodoro:80;Mozzarella:100;Funghi Champignon:50;Prosciutto Cotto:60;Uovo:1
+Pizze Classiche,Margherita,Pomodoro Mozzarella,2.50,5.00,11.00,17.00,glutine;latte,Pomodoro:80;Mozzarella:100
+Pizze Classiche,Napoli,Pomodoro Mozzarella Acciughe,3.00,6.00,13.00,20.00,glutine;latte;pesce,Pomodoro:80;Mozzarella:100;Acciughe:30
+Pizze Classiche,Norma,Pomodoro Melanzane Fritte Ricotta Salata Basilico,4.25,8.50,18.00,28.00,glutine;latte,Pomodoro:80;Melanzane Fritte:60;Ricotta Salata:40;Basilico:5
+Pizze Classiche,Parmigiana,Pomodoro Mozzarella Melanzane Fritte Prosciutto Cotto Uovo Grana Padano,5.00,10.00,21.00,32.00,glutine;latte;uova;solfiti,Pomodoro:80;Mozzarella:100;Melanzane Fritte:60;Prosciutto Cotto:60;Uovo:1;Grana Padano:30
+Pizze Classiche,Pizzaiola,Pomodoro Olio EVO Origano,2.00,4.00,9.00,14.00,glutine,Pomodoro:100;Olio EVO:10;Origano:2
+Pizze Classiche,Pistacchio,Crema di Pistacchio Mozzarella Mortadella Olio EVO Granella di Pistacchio,5.00,10.00,21.00,32.00,glutine;latte;frutta_guscio,Crema di Pistacchio:40;Mozzarella:100;Mortadella:50;Olio EVO:10;Granella di Pistacchio:10
+Pizze Classiche,San Daniele,Pomodoro Mozzarella Rucola Prosciutto Crudo Scaglie di Grana Padano,5.00,10.00,21.00,32.00,glutine;latte;solfiti,Pomodoro:80;Mozzarella:100;Rucola:20;Prosciutto Crudo:60;Grana Padano:20
+Pizze Classiche,Tonnata,Pomodoro Mozzarella Tonno Cipolletta Olive,4.00,8.00,17.00,26.00,glutine;latte;pesce;solfiti,Pomodoro:80;Mozzarella:100;Tonno:50;Cipolletta:30;Olive:30
