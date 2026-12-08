@@ -190,17 +190,62 @@ function renderCart() {
 
 let currentCartRowId = null; let currentRecipe = [];
 
+let currentHalfRecipes = null;
+
 async function openCustomize(cartId) {
   const row = cart.find(r => r.cartId === cartId); if (!row) return;
   currentCartRowId = cartId;
-  try { currentRecipe = await API.get(`/api/menu/${row.menuItem.id}/recipe`); } catch(e) { currentRecipe = []; }
+  currentHalfRecipes = null;
+  if (row.secondMenuItem) {
+    try {
+      const [rA, rB] = await Promise.all([API.get(`/api/menu/${row.menuItem.id}/recipe`), API.get(`/api/menu/${row.secondMenuItem.id}/recipe`)]);
+      currentHalfRecipes = { first: rA, second: rB };
+      currentRecipe = rA;
+    } catch(e) { currentHalfRecipes = { first: [], second: [] }; currentRecipe = []; }
+    document.getElementById('customize-title').textContent = `Personalizza: ½ ${row.menuItem.name} + ½ ${row.secondMenuItem.name}`;
+  } else {
+    try { currentRecipe = await API.get(`/api/menu/${row.menuItem.id}/recipe`); } catch(e) { currentRecipe = []; }
+    document.getElementById('customize-title').textContent = `Personalizza: ${row.menuItem.name}`;
+  }
   document.getElementById('customize-modal').style.display = 'flex';
-  document.getElementById('customize-title').textContent = `Personalizza: ${row.menuItem.name}`;
   renderCustomizeOptions(row);
+}
+
+function renderHalfSection(title, recipe, modifiers, halfKey, borderColor) {
+  const selected = [];
+  const others = [];
+  for (const ing of allIngredients) {
+    const inRecipe = recipe.find(r => r.ingredient_id === ing.id);
+    const mod = modifiers.find(m => m.ingredient_id === ing.id && m.half === halfKey);
+    const isChecked = inRecipe ? (!mod || mod.action !== 'remove') : (!!mod && mod.action === 'add');
+    const html = `<label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; padding:0.4rem; border:1px solid #eee; border-radius:4px; background:${isChecked ? '#f3f8ff' : 'white'};">
+      <input type="checkbox" data-id="${ing.id}" data-base="${inRecipe ? 'true' : 'false'}" data-half="${halfKey}" ${isChecked ? 'checked' : ''} style="width:18px; height:18px;">
+      <span style="font-size:0.9rem;">${escapeHtml(ing.name)} ${inRecipe ? '<span style="color:#666; font-size:0.75rem;">(Base)</span>' : '<span style="color:#2e7d32; font-weight:600; font-size:0.75rem;">(+1,00 €)</span>'}</span>
+    </label>`;
+    if (inRecipe || isChecked) selected.push(html);
+    else others.push(html);
+  }
+  let out = '<div style="margin-bottom:1rem; padding:0.7rem; border-left:4px solid ' + borderColor + '; background:#fafafa; border-radius:4px;">';
+  out += '<div style="font-weight:700; color:' + borderColor + '; margin-bottom:0.5rem; font-size:0.9rem;">' + title + '</div>';
+  if (selected.length > 0) {
+    out += '<div style="font-size:0.7rem; font-weight:700; color:#1976d2; text-transform:uppercase; margin-bottom:0.3rem;">✓ Ingredienti</div>';
+    out += selected.join('');
+  }
+  if (others.length > 0) {
+    out += '<div style="font-size:0.7rem; font-weight:700; color:#666; text-transform:uppercase; margin-top:0.7rem; margin-bottom:0.3rem;">+ Extra (1,00 € = 2,00 € totale pizza)</div>';
+    out += others.join('');
+  }
+  out += '</div>';
+  return out;
 }
 
 function renderCustomizeOptions(row) {
   const container = document.getElementById('customize-ingredients');
+  if (row.secondMenuItem && currentHalfRecipes) {
+    container.innerHTML = renderHalfSection('PRIMA METÀ: ' + row.menuItem.name, currentHalfRecipes.first, row.modifiers, 'first', '#1976d2')
+                       + renderHalfSection('SECONDA METÀ: ' + row.secondMenuItem.name, currentHalfRecipes.second, row.modifiers, 'second', '#e65100');
+    return;
+  }
   const selected = [];
   const others = [];
   for (const ing of allIngredients) {
@@ -208,7 +253,7 @@ function renderCustomizeOptions(row) {
     const mod = row.modifiers.find(m => m.ingredient_id === ing.id);
     const isChecked = inRecipe ? (!mod || mod.action !== 'remove') : (!!mod && mod.action === 'add');
     const html = `<label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; padding:0.5rem; border:1px solid #eee; border-radius:4px; background:${isChecked ? '#f3f8ff' : 'white'};">
-      <input type="checkbox" data-id="${ing.id}" data-base="${inRecipe ? 'true' : 'false'}" ${isChecked ? 'checked' : ''} style="width:20px; height:20px;">
+      <input type="checkbox" data-id="${ing.id}" data-base="${inRecipe ? 'true' : 'false'}" data-half="whole" ${isChecked ? 'checked' : ''} style="width:20px; height:20px;">
       <span>${escapeHtml(ing.name)} ${inRecipe ? '<span style="color:#666; font-size:0.8rem;">(Base)</span>' : '<span style="color:#2e7d32; font-weight:600; font-size:0.8rem;">(+1,00 €)</span>'}</span>
     </label>`;
     if (inRecipe || isChecked) selected.push(html);
@@ -230,10 +275,13 @@ function saveCustomization() {
   const row = cart.find(r => r.cartId === currentCartRowId); if (!row) return;
   const cbs = document.querySelectorAll('#customize-ingredients input[type="checkbox"]');
   const newMods = [];
+  const halfPrice = row.secondMenuItem ? 100 : 100; // prezzo pieno, il backend dimezza per half? No, backend ora somma al pieno. Quindi half add = 100 al prezzo pieno della pizza, poi media.
   for (const cb of cbs) {
-    const ingId = parseInt(cb.dataset.id, 10); const isBase = cb.dataset.base === 'true';
-    if (isBase && !cb.checked) newMods.push({ ingredient_id: ingId, action: 'remove', price_adjustment_cents: 0 });
-    else if (!isBase && cb.checked) newMods.push({ ingredient_id: ingId, action: 'add', price_adjustment_cents: 100 });
+    const ingId = parseInt(cb.dataset.id, 10);
+    const isBase = cb.dataset.base === 'true';
+    const half = cb.dataset.half || 'whole';
+    if (isBase && !cb.checked) newMods.push({ ingredient_id: ingId, action: 'remove', price_adjustment_cents: 0, half });
+    else if (!isBase && cb.checked) newMods.push({ ingredient_id: ingId, action: 'add', price_adjustment_cents: halfPrice, half });
   }
   row.modifiers = newMods; renderCart(); closeCustomize();
 }

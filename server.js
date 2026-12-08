@@ -217,42 +217,42 @@ app.post('/api/orders', requireRole(['admin', 'cassa']), (req, res) => {
       const size = it.size || 'normale';
       const sizeRow = getSize.get(it.menu_item_id, size);
       if (!sizeRow || !sizeRow.is_available) return res.status(400).json({ error: `Formato ${size} non disponibile per ${piatto.name}.` });
-      let prezzoA = sizeRow.price_cents;
-      let prezzoB = null;
+      let prezzoA_full = sizeRow.price_cents;
+      let prezzoB_full = null;
       let secondPiatto = null;
       if (it.second_menu_item_id) {
         secondPiatto = getMenuItem.get(it.second_menu_item_id);
         if (!secondPiatto || !secondPiatto.is_available) return res.status(400).json({ error: `Seconda metà non disponibile.` });
         const sizeRowB = getSize.get(it.second_menu_item_id, size);
         if (!sizeRowB || !sizeRowB.is_available) return res.status(400).json({ error: `Formato ${size} non disponibile per ${secondPiatto.name}.` });
-        prezzoB = sizeRowB.price_cents;
+        prezzoB_full = sizeRowB.price_cents;
       }
-      // Applica modifiers (con half opzionale)
+      // Applica modifiers al prezzo pieno della pizza su cui insistono
       const modifiers = [];
       if (Array.isArray(it.modifiers)) {
         for (const mod of it.modifiers) {
           const ing = db.prepare('SELECT id FROM ingredients WHERE id = ?').get(mod.ingredient_id);
           if (!ing) continue;
           const half = ['first','second'].includes(mod.half) ? mod.half : 'whole';
-          // Se è metà e metà, l'aggiunta paga metà (arrotondato)
-          let adjustment = 0;
+          const adjustment = mod.action === 'add' ? (Math.round(mod.price_adjustment_cents) || 0) : 0;
           if (mod.action === 'add') {
-            const base = Math.round(mod.price_adjustment_cents) || 0;
-            adjustment = (secondPiatto && half !== 'whole') ? Math.round(base / 2) : base;
+            if (half === 'first') prezzoA_full += adjustment;
+            else if (half === 'second' && prezzoB_full !== null) prezzoB_full += adjustment;
+            else if (half === 'whole') {
+              // whole su pizza intera: applica diretto. whole su half+half: applica a entrambe (raddoppia il prezzo dell'aggiunta)
+              prezzoA_full += adjustment;
+              if (prezzoB_full !== null) prezzoB_full += adjustment;
+            }
           }
-          prezzoA += (half === 'first' || half === 'whole') ? adjustment : 0;
-          if (half === 'second') { /* pagato sulla seconda metà */ }
           modifiers.push({ ingredient_id: mod.ingredient_id, action: mod.action, price_adjustment_cents: adjustment, half });
         }
       }
-      // Prezzo finale
+      // Prezzo finale: media ceil se half, altrimenti pieno
       let prezzoUnitario;
       if (secondPiatto) {
-        const sumA = prezzoA;
-        const sumB = prezzoB + modifiers.filter(m => m.half === 'second' && m.action === 'add').reduce((s, m) => s + m.price_adjustment_cents, 0);
-        prezzoUnitario = Math.ceil((sumA + sumB) / 2);
+        prezzoUnitario = Math.ceil((prezzoA_full + prezzoB_full) / 2);
       } else {
-        prezzoUnitario = prezzoA;
+        prezzoUnitario = prezzoA_full;
       }
       total_cents += prezzoUnitario * it.quantity;
       righePronte.push({ menu_item_id: piatto.id, second_menu_item_id: secondPiatto ? secondPiatto.id : null, size, quantity: it.quantity, unit_price_cents: prezzoUnitario, notes: it.notes || null, modifiers });
