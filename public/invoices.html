@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Fatture</title>
+  <link rel="stylesheet" href="/css/style.css">
+  <style>
+    .invoice-row { display: flex; justify-content: space-between; align-items: center; padding: 0.8rem; border-bottom: 1px solid var(--colore-bordo); gap: 0.5rem; flex-wrap: wrap; }
+    .invoice-row .info { flex: 1; min-width: 200px; }
+    .badge { display: inline-block; padding: 0.15rem 0.6rem; border-radius: 10px; font-size: 0.75rem; font-weight: 600; margin-left: 0.3rem; }
+    .badge-paid { background: #e8f5e9; color: #2e7d32; }
+    .badge-unpaid { background: #ffebee; color: #c62828; }
+    .row-item { display: grid; grid-template-columns: 2fr 1fr 1fr 0.7fr 1fr auto; gap: 0.3rem; align-items: center; padding: 0.5rem; background: #fafafa; border-radius: 4px; margin-bottom: 0.5rem; }
+    @media (max-width: 700px) { .row-item { grid-template-columns: 1fr; } }
+    .row-item input, .row-item select { width: 100%; padding: 0.4rem; border: 1px solid #ccc; border-radius: 4px; font-size: 0.9rem; }
+    .invoice-total { display: flex; justify-content: space-between; padding: 0.5rem 0; border-top: 1px solid #ddd; margin-top: 0.5rem; font-weight: 700; }
+  </style>
+  <link rel="manifest" href="/manifest.json">
+  <meta name="theme-color" content="#e65100">
+  <link rel="icon" type="image/svg+xml" href="/icons/icon.svg">
+  <link rel="apple-touch-icon" href="/icons/icon.svg">
+</head>
+<body>
+  <header>
+    <nav class="back-bar"><a href="/suppliers.html">← Fornitori</a> · <a href="/">Home</a></nav>
+    <h1>📄 Fatture</h1>
+    <p class="subtitle">Acquisti e pagamenti fornitori</p>
+  </header>
+  <main>
+    <div id="message-box"></div>
+    <div class="section" style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+      <button type="button" onclick="openForm()" style="flex:1;">➕ Nuova fattura</button>
+    </div>
+    <div class="section" style="display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center;">
+      <select id="filter-supplier" onchange="loadInvoices()" style="padding:0.5rem; border:1px solid var(--colore-bordo); border-radius:var(--raggio);"><option value="">Tutti i fornitori</option></select>
+      <select id="filter-paid" onchange="loadInvoices()" style="padding:0.5rem; border:1px solid var(--colore-bordo); border-radius:var(--raggio);"><option value="">Tutte</option><option value="0">Da pagare</option><option value="1">Pagate</option></select>
+      <input type="month" id="filter-month" onchange="loadInvoices()" style="padding:0.5rem; border:1px solid var(--colore-bordo); border-radius:var(--raggio);">
+    </div>
+    <div class="section" id="form-section" style="display:none;">
+      <h2 id="form-title">➕ Nuova fattura</h2>
+      <form id="invoice-form">
+        <input type="hidden" id="inv-id">
+        <div class="form-group"><label>Fornitore *</label><select id="inv-supplier" required style="width:100%; padding:0.55rem; border:1px solid var(--colore-bordo); border-radius:var(--raggio); font-size:1rem;"></select></div>
+        <div class="form-group"><label>Numero fattura *</label><input type="text" id="inv-number" required placeholder="es. 2026/001" style="width:100%; padding:0.55rem; border:1px solid var(--colore-bordo); border-radius:var(--raggio); font-size:1rem;"></div>
+        <div class="form-group"><label>Data fattura *</label><input type="date" id="inv-date" required style="width:100%; padding:0.55rem; border:1px solid var(--colore-bordo); border-radius:var(--raggio); font-size:1rem;"></div>
+        <div class="form-group"><label>Scadenza</label><input type="date" id="inv-due" style="width:100%; padding:0.55rem; border:1px solid var(--colore-bordo); border-radius:var(--raggio); font-size:1rem;"></div>
+        <div class="form-group"><label>PDF fattura</label><input type="file" id="inv-pdf" accept="application/pdf" style="width:100%; padding:0.4rem;"></div>
+        <div style="margin-top:1rem;"><strong>Righe fattura *</strong></div>
+        <div id="rows-container" style="margin-top:0.5rem;"></div>
+        <button type="button" onclick="addRow()" style="background:#2e7d32; padding:0.5rem 1rem; font-size:0.9rem;">➕ Aggiungi riga</button>
+        <div class="invoice-total"><span>Totale fattura:</span><span id="inv-total">0,00 €</span></div>
+        <div class="form-group" style="margin-top:0.8rem;"><label>Note</label><textarea id="inv-notes" rows="2" style="width:100%; padding:0.55rem; border:1px solid var(--colore-bordo); border-radius:var(--raggio); font-size:1rem;"></textarea></div>
+        <div style="display:flex; gap:0.5rem; margin-top:1rem;">
+          <button type="button" onclick="closeForm()" style="background:#999; flex:1;">Annulla</button>
+          <button type="submit" style="flex:2;">Salva fattura</button>
+        </div>
+      </form>
+    </div>
+    <div class="section">
+      <h2>Elenco fatture</h2>
+      <div id="invoices-list"><p style="color:#666;">Caricamento...</p></div>
+    </div>
+  </main>
+  <script src="/js/common.js"></script>
+  <script src="/js/invoices.js"></script>
+  <script src="/js/pwa-register.js" defer></script>
+</body>
+</html>
