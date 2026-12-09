@@ -36,6 +36,7 @@ function renderCards(role) {
     html += `<a href="/menu.html" class="card"><span class="card-icon">🍕</span><h2>Menù</h2><p>Piatti e prezzi</p></a>`;
     html += `<a href="/warehouse.html" class="card"><span class="card-icon">📦</span><h2>Magazzino</h2><p>Ingredienti e scorte</p></a>`;
     html += `<a href="/report.html" class="card"><span class="card-icon">📊</span><h2>Report</h2><p>Incassi e margini</p></a>`;
+    html += `<a href="/suppliers.html" class="card"><span class="card-icon">🏭</span><h2>Fornitori</h2><p>Fornitori e fatture</p></a>`;
     html += `<a href="/users.html" class="card"><span class="card-icon">🔐</span><h2>Utenti</h2><p>Gestisci accessi</p></a>`;
     html += `<a href="/settings.html" class="card"><span class="card-icon">⚙️</span><h2>Impostazioni</h2><p>Colori e preferenze</p></a>`;
   }
