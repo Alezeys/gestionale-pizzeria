@@ -12,12 +12,14 @@ async function loadReport() {
   const date = document.getElementById('report-date').value;
   if (!date) return;
   try {
-    const [salesData, paymentsData] = await Promise.all([
+    const [salesData, paymentsData, marginData] = await Promise.all([
       API.get(`/api/reports/sales?date=${date}`),
-      API.get(`/api/reports/payments?date=${date}`).catch(() => null)
+      API.get(`/api/reports/payments?date=${date}`).catch(() => null),
+      API.get(`/api/reports/margin?date=${date}`).catch(() => null)
     ]);
     renderReport(salesData);
     if (paymentsData) renderPayments(paymentsData);
+    if (marginData) renderMargin(marginData);
   } catch (err) { console.error(err); alert('Errore nel caricamento.'); }
 }
 
@@ -139,3 +141,27 @@ function exportReportCSV() {
 
 function escapeHtml(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 initReportPage();
+
+function renderMargin(data) {
+  const valuta = settings.valuta || '€';
+  const container = document.getElementById('margin-list');
+  if (!container) return;
+  if (!data.items || data.items.length === 0) { container.innerHTML = '<p style="color:#666;">Nessun dato.</p>'; return; }
+  const rows = data.items.map(it => {
+    const marginColor = it.margin_cents >= 0 ? '#2e7d32' : '#d32f2f';
+    const barWidth = Math.min(100, Math.abs(it.margin_percent));
+    const barColor = it.margin_percent >= 50 ? '#2e7d32' : it.margin_percent >= 30 ? '#f57c00' : '#d32f2f';
+    return `<div class="list-row" style="flex-wrap:wrap;align-items:flex-start;">
+      <div style="flex:1;min-width:180px;">
+        <div style="font-weight:600;">${escapeHtml(it.name)}</div>
+        <div style="font-size:0.8rem;color:#666;">${it.qty}× · Ricavo ${formatPrice(it.revenue_cents, valuta)} · Costo ${formatPrice(it.food_cost_cents, valuta)}</div>
+        <div style="background:#eee;border-radius:4px;height:6px;margin-top:0.3rem;overflow:hidden;"><div style="background:${barColor};height:100%;width:${barWidth}%;"></div></div>
+      </div>
+      <div style="text-align:right;min-width:100px;">
+        <div style="font-weight:700;color:${marginColor};">${formatPrice(it.margin_cents, valuta)}</div>
+        <div style="font-size:0.8rem;color:${marginColor};">${it.margin_percent}%</div>
+      </div>
+    </div>`;
+  }).join('');
+  container.innerHTML = rows;
+}

@@ -689,6 +689,69 @@ app.post('/api/orders/:id/cancel', requireRole(['admin', 'cassa']), (req, res) =
 });
 
 // Route: report vendite con fuso orario corretto (Italia)
+app.get('/api/reports/margin', requireRole(['admin']), (req, res) => {
+  try {
+    const date = req.query.date || new Date().toISOString().split('T')[0];
+    const orders = db.prepare(`SELECT id FROM orders WHERE restaurant_id=1 AND date(created_at)=? AND status != 'annullato'`).all(date);
+    const getItems = db.prepare(`SELECT oi.id, oi.menu_item_id, oi.second_menu_item_id, oi.quantity, oi.unit_price_cents FROM order_items oi WHERE oi.order_id = ?`);
+    const getRecipe = db.prepare(`SELECT ingredient_id, quantity FROM recipe_items WHERE menu_item_id = ?`);
+    const getIngCost = db.prepare(`SELECT cost_per_unit_cents, yield_percent FROM ingredients WHERE id = ?`);
+    const getMods = db.prepare(`SELECT ingredient_id, action, half FROM order_item_modifiers WHERE order_item_id = ?`);
+    const getMenuName = db.prepare(`SELECT name FROM menu_items WHERE id = ?`);
+    const acc = {};
+    function calcRecipeCost(menuItemId, mods, halfKey) {
+      let cost = 0;
+      const recipe = getRecipe.all(menuItemId);
+      for (const ing of recipe) {
+        const c = getIngCost.get(ing.ingredient_id);
+        if (!c) continue;
+        const ratio = 100 / (c.yield_percent || 100);
+        let qtyG = ing.quantity;
+        const m = (mods || []).find(x => x.ingredient_id === ing.ingredient_id && (x.half === halfKey || x.half === 'whole'));
+        if (m && m.action === 'remove') qtyG = 0;
+        cost += (qtyG / 1000) * c.cost_per_unit_cents * ratio;
+      }
+      for (const m of (mods || [])) {
+        if (m.action !== 'add') continue;
+        if (m.half !== 'whole' && m.half !== halfKey) continue;
+        const c = getIngCost.get(m.ingredient_id);
+        if (!c) continue;
+        const ratio = 100 / (c.yield_percent || 100);
+        cost += (50 / 1000) * c.cost_per_unit_cents * ratio;
+      }
+      return cost;
+    }
+    function addMenuItem(menuItemId, qty, revenueCents, costPerUnit) {
+      if (!acc[menuItemId]) acc[menuItemId] = { name: (getMenuName.get(menuItemId) || {}).name || '?', qty: 0, revenue: 0, cost: 0 };
+      acc[menuItemId].qty += qty;
+      acc[menuItemId].revenue += revenueCents;
+      acc[menuItemId].cost += costPerUnit * qty;
+    }
+    for (const o of orders) {
+      const items = getItems.all(o.id);
+      for (const it of items) {
+        const mods = getMods.all(it.id);
+        if (it.second_menu_item_id) {
+          const costA = calcRecipeCost(it.menu_item_id, mods, 'first');
+          const costB = calcRecipeCost(it.second_menu_item_id, mods, 'second');
+          const revHalf = it.unit_price_cents / 2;
+          addMenuItem(it.menu_item_id, it.quantity * 0.5, revHalf * it.quantity, costA);
+          addMenuItem(it.second_menu_item_id, it.quantity * 0.5, revHalf * it.quantity, costB);
+        } else {
+          const cost = calcRecipeCost(it.menu_item_id, mods, 'whole');
+          addMenuItem(it.menu_item_id, it.quantity, it.unit_price_cents * it.quantity, cost);
+        }
+      }
+    }
+    const rows = Object.entries(acc).map(([id, v]) => {
+      const margin = v.revenue - v.cost;
+      const pct = v.revenue > 0 ? Math.round((margin / v.revenue) * 100) : 0;
+      return { menu_item_id: parseInt(id, 10), name: v.name, qty: Math.round(v.qty * 10) / 10, revenue_cents: Math.round(v.revenue), food_cost_cents: Math.round(v.cost), margin_cents: Math.round(margin), margin_percent: pct };
+    }).sort((a, b) => b.margin_cents - a.margin_cents);
+    res.json({ date, items: rows });
+  } catch (err) { console.error(err); res.status(500).json({ error: 'Errore.' }); }
+});
+
 app.get('/api/reports/sales-tz', requireRole(['admin']), (req, res) => {
   const date = req.query.date || new Date().toISOString().slice(0, 10);
   const month = parseInt(date.substring(5, 7), 10);
