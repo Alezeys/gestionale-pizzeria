@@ -2,6 +2,44 @@ const express = require('express');
 const cors    = require('cors');
 const path    = require('path');
 const session = require('express-session');
+const multer = require('multer');
+const fs = require('fs');
+const INVOICES_DIR = process.env.DB_PATH
+  ? path.join(path.dirname(path.resolve(process.env.DB_PATH)), 'invoices')
+  : path.join(__dirname, 'invoices');
+if (!fs.existsSync(INVOICES_DIR)) fs.mkdirSync(INVOICES_DIR, { recursive: true });
+const upload = multer({
+  storage: multer.diskStorage({
+    destination: (req, file, cb) => cb(null, INVOICES_DIR),
+    filename: (req, file, cb) => {
+      const ts = Date.now();
+      const safe = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
+      cb(null, ts + '_' + safe);
+    }
+  }),
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    if (file.mimetype === 'application/pdf') cb(null, true);
+    else cb(new Error('Solo PDF ammessi'));
+  }
+});
+
+const uploadPdf = (req, res, next) => {
+  upload.single('pdf')(req, res, (err) => {
+    if (err) return res.status(400).json({ error: err.message });
+    next();
+  });
+};
+
+function qtyToBase(quantity, invoiceUnit, ingredientUnit) {
+  if (invoiceUnit === ingredientUnit) return quantity;
+  if (ingredientUnit === 'g' && invoiceUnit === 'kg') return quantity * 1000;
+  if (ingredientUnit === 'ml' && invoiceUnit === 'L') return quantity * 1000;
+  if (ingredientUnit === 'ml' && invoiceUnit === 'l') return quantity * 1000;
+  throw new Error('Unità ' + invoiceUnit + ' non compatibile con ingrediente (' + ingredientUnit + ')');
+}
+
+
 const bcrypt  = require('bcryptjs');
 const db      = require('./db');
 require("./backup-scheduler");
@@ -108,6 +146,214 @@ app.patch('/api/me/password', (req, res) => {
     db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, userId);
     res.json({ success: true });
   } catch (err) { console.error(err); res.status(500).json({ error: 'Errore.' }); }
+});
+
+// ==== FORNITORI ====
+app.get('/api/suppliers', requireRole(['admin']), (req, res) => {
+  const q = (req.query.q || '').trim();
+  const like = q ? `%${q}%` : null;
+  const rows = db.prepare(`SELECT s.*, (SELECT COUNT(*) FROM invoices i WHERE i.supplier_id = s.id) AS invoice_count, (SELECT COUNT(*) FROM invoices i WHERE i.supplier_id = s.id AND i.is_paid = 0) AS unpaid_count FROM suppliers s WHERE s.restaurant_id = 1 AND (? IS NULL OR s.name LIKE ?) ORDER BY s.name`).all(like, like);
+  res.json(rows);
+});
+app.get('/api/suppliers/:id', requireRole(['admin']), (req, res) => {
+  const s = db.prepare('SELECT * FROM suppliers WHERE id = ? AND restaurant_id = 1').get(parseInt(req.params.id, 10));
+  if (!s) return res.status(404).json({ error: 'Fornitore non trovato.' });
+  res.json(s);
+});
+app.post('/api/suppliers', requireRole(['admin']), (req, res) => {
+  const { name, vat_number, tax_code, address, phone, email, notes } = req.body;
+  if (!name || !name.trim()) return res.status(400).json({ error: 'Nome obbligatorio.' });
+  try {
+    const i = db.prepare(`INSERT INTO suppliers (restaurant_id, name, vat_number, tax_code, address, phone, email, notes) VALUES (1, ?, ?, ?, ?, ?, ?, ?)`).run(name.trim(), vat_number||null, tax_code||null, address||null, phone||null, email||null, notes||null);
+    res.status(201).json(db.prepare('SELECT * FROM suppliers WHERE id = ?').get(i.lastInsertRowid));
+  } catch (e) {
+    if (e.code === 'SQLITE_CONSTRAINT_UNIQUE') return res.status(409).json({ error: 'Fornitore con questo nome già esistente.' });
+    res.status(500).json({ error: 'Errore.' });
+  }
+});
+app.put('/api/suppliers/:id', requireRole(['admin']), (req, res) => {
+  const { name, vat_number, tax_code, address, phone, email, notes } = req.body;
+  if (!name || !name.trim()) return res.status(400).json({ error: 'Nome obbligatorio.' });
+  try {
+    db.prepare(`UPDATE suppliers SET name=?, vat_number=?, tax_code=?, address=?, phone=?, email=?, notes=? WHERE id=? AND restaurant_id=1`).run(name.trim(), vat_number||null, tax_code||null, address||null, phone||null, email||null, notes||null, parseInt(req.params.id, 10));
+    res.json({ success: true });
+  } catch (e) {
+    if (e.code === 'SQLITE_CONSTRAINT_UNIQUE') return res.status(409).json({ error: 'Nome duplicato.' });
+    res.status(500).json({ error: 'Errore.' });
+  }
+});
+app.delete('/api/suppliers/:id', requireRole(['admin']), (req, res) => {
+  try {
+    db.prepare('DELETE FROM suppliers WHERE id = ? AND restaurant_id = 1').run(parseInt(req.params.id, 10));
+    res.json({ success: true });
+  } catch (e) {
+    if (e.code && e.code.startsWith('SQLITE_CONSTRAINT')) return res.status(409).json({ error: 'Fornitore con fatture collegate, non eliminabile.' });
+    res.status(500).json({ error: 'Errore.' });
+  }
+});
+
+// ==== FATTURE ====
+app.get('/api/invoices', requireRole(['admin']), (req, res) => {
+  const supplierId = req.query.supplier_id ? parseInt(req.query.supplier_id, 10) : null;
+  const paidFilter = req.query.paid === '1' ? 1 : req.query.paid === '0' ? 0 : null;
+  const month = req.query.month || null;
+  let sql = `SELECT i.*, s.name AS supplier_name FROM invoices i JOIN suppliers s ON s.id = i.supplier_id WHERE i.restaurant_id = 1`;
+  const params = [];
+  if (supplierId) { sql += ' AND i.supplier_id = ?'; params.push(supplierId); }
+  if (paidFilter !== null) { sql += ' AND i.is_paid = ?'; params.push(paidFilter); }
+  if (month) { sql += " AND substr(i.invoice_date, 1, 7) = ?"; params.push(month); }
+  sql += ' ORDER BY i.invoice_date DESC, i.id DESC';
+  res.json(db.prepare(sql).all(...params));
+});
+app.get('/api/invoices/:id', requireRole(['admin']), (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const inv = db.prepare('SELECT i.*, s.name AS supplier_name FROM invoices i JOIN suppliers s ON s.id = i.supplier_id WHERE i.id = ? AND i.restaurant_id = 1').get(id);
+  if (!inv) return res.status(404).json({ error: 'Fattura non trovata.' });
+  inv.items = db.prepare('SELECT ii.*, ing.name AS ingredient_name FROM invoice_items ii LEFT JOIN ingredients ing ON ing.id = ii.ingredient_id WHERE ii.invoice_id = ? ORDER BY ii.id').all(id);
+  res.json(inv);
+});
+app.get('/api/invoices/:id/pdf', requireRole(['admin']), (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const inv = db.prepare('SELECT pdf_path FROM invoices WHERE id = ? AND restaurant_id = 1').get(id);
+  if (!inv || !inv.pdf_path) return res.status(404).json({ error: 'PDF non trovato.' });
+  if (!fs.existsSync(inv.pdf_path)) return res.status(404).json({ error: 'File non presente sul disco.' });
+  res.download(inv.pdf_path);
+});
+app.post('/api/invoices', requireRole(['admin']), uploadPdf, (req, res) => {
+  try {
+    if (!req.body.data) return res.status(400).json({ error: 'Dati mancanti.' });
+    const data = JSON.parse(req.body.data);
+    const { supplier_id, invoice_number, invoice_date, due_date, items, notes } = data;
+    if (!supplier_id || !invoice_number || !invoice_date) return res.status(400).json({ error: 'Fornitore, numero e data obbligatori.' });
+    if (!Array.isArray(items) || items.length === 0) return res.status(400).json({ error: 'Almeno una riga obbligatoria.' });
+    const supplier = db.prepare('SELECT id FROM suppliers WHERE id = ? AND restaurant_id = 1').get(parseInt(supplier_id, 10));
+    if (!supplier) return res.status(400).json({ error: 'Fornitore non valido.' });
+    const rows = [];
+    let sumImponibile = 0, sumIva = 0;
+    for (const it of items) {
+      const qty = Number(it.quantity) || 0;
+      const unitPrice = Math.round(Number(it.unit_price_cents) || 0);
+      const ivaPct = Math.round(Number(it.iva_percent) || 22);
+      const imponibile = Math.round(qty * unitPrice);
+      const iva = Math.round(imponibile * ivaPct / 100);
+      sumImponibile += imponibile; sumIva += iva;
+      rows.push({ ingredient_id: it.ingredient_id || null, description: it.description || null, quantity: qty, unit: it.unit || null, unit_price_cents: unitPrice, iva_percent: ivaPct, imponibile_cents: imponibile, iva_cents: iva, total_cents: imponibile + iva });
+    }
+    const totalCents = sumImponibile + sumIva;
+    const pdfPath = req.file ? req.file.path : null;
+    const invoiceId = db.transaction(() => {
+      const info = db.prepare(`INSERT INTO invoices (restaurant_id, supplier_id, invoice_number, invoice_date, due_date, total_imponibile_cents, total_iva_cents, total_cents, pdf_path, notes) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(parseInt(supplier_id, 10), invoice_number.trim(), invoice_date, due_date || null, sumImponibile, sumIva, totalCents, pdfPath, notes || null);
+      const insItem = db.prepare(`INSERT INTO invoice_items (restaurant_id, invoice_id, ingredient_id, description, quantity, unit, unit_price_cents, iva_percent, imponibile_cents, iva_cents, total_cents) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      for (const r of rows) insItem.run(info.lastInsertRowid, r.ingredient_id, r.description, r.quantity, r.unit, r.unit_price_cents, r.iva_percent, r.imponibile_cents, r.iva_cents, r.total_cents);
+      for (const r of rows) {
+        if (!r.ingredient_id) continue;
+        const ing = db.prepare('SELECT unit FROM ingredients WHERE id = ?').get(r.ingredient_id);
+        if (!ing) continue;
+        let baseQty;
+        try { baseQty = qtyToBase(r.quantity, r.unit || ing.unit, ing.unit); }
+        catch (e) { throw new Error('Riga ' + (r.description || r.ingredient_id) + ': ' + e.message); }
+        db.prepare('UPDATE ingredients SET stock_quantity = stock_quantity + ? WHERE id = ?').run(Math.round(baseQty), r.ingredient_id);
+      }
+      return info.lastInsertRowid;
+    })();
+    const created = db.prepare('SELECT i.*, s.name AS supplier_name FROM invoices i JOIN suppliers s ON s.id = i.supplier_id WHERE i.id = ?').get(invoiceId);
+    created.items = db.prepare('SELECT * FROM invoice_items WHERE invoice_id = ? ORDER BY id').all(invoiceId);
+    res.status(201).json(created);
+  } catch (e) {
+    if (req.file && fs.existsSync(req.file.path)) { try { fs.unlinkSync(req.file.path); } catch (_) {} }
+    if (e.code === 'SQLITE_CONSTRAINT_UNIQUE') return res.status(409).json({ error: 'Fattura con questo numero già esistente per il fornitore.' });
+    console.error(e);
+    res.status(500).json({ error: e.message || 'Errore.' });
+  }
+});
+app.put('/api/invoices/:id', requireRole(['admin']), uploadPdf, (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  try {
+    const existing = db.prepare('SELECT * FROM invoices WHERE id = ? AND restaurant_id = 1').get(id);
+    if (!existing) return res.status(404).json({ error: 'Fattura non trovata.' });
+    if (!req.body.data) return res.status(400).json({ error: 'Dati mancanti.' });
+    const data = JSON.parse(req.body.data);
+    const { supplier_id, invoice_number, invoice_date, due_date, items, notes } = data;
+    if (!supplier_id || !invoice_number || !invoice_date) return res.status(400).json({ error: 'Fornitore, numero e data obbligatori.' });
+    if (!Array.isArray(items) || items.length === 0) return res.status(400).json({ error: 'Almeno una riga obbligatoria.' });
+    const rows = [];
+    let sumImponibile = 0, sumIva = 0;
+    for (const it of items) {
+      const qty = Number(it.quantity) || 0;
+      const unitPrice = Math.round(Number(it.unit_price_cents) || 0);
+      const ivaPct = Math.round(Number(it.iva_percent) || 22);
+      const imponibile = Math.round(qty * unitPrice);
+      const iva = Math.round(imponibile * ivaPct / 100);
+      sumImponibile += imponibile; sumIva += iva;
+      rows.push({ ingredient_id: it.ingredient_id || null, description: it.description || null, quantity: qty, unit: it.unit || null, unit_price_cents: unitPrice, iva_percent: ivaPct, imponibile_cents: imponibile, iva_cents: iva, total_cents: imponibile + iva });
+    }
+    const totalCents = sumImponibile + sumIva;
+    const newPdfPath = req.file ? req.file.path : existing.pdf_path;
+    db.transaction(() => {
+      const oldItems = db.prepare('SELECT * FROM invoice_items WHERE invoice_id = ?').all(id);
+      for (const it of oldItems) {
+        if (!it.ingredient_id) continue;
+        const ing = db.prepare('SELECT unit FROM ingredients WHERE id = ?').get(it.ingredient_id);
+        if (!ing) continue;
+        let baseQty;
+        try { baseQty = qtyToBase(it.quantity, it.unit || ing.unit, ing.unit); } catch (e) { continue; }
+        db.prepare('UPDATE ingredients SET stock_quantity = stock_quantity - ? WHERE id = ?').run(Math.round(baseQty), it.ingredient_id);
+      }
+      db.prepare('DELETE FROM invoice_items WHERE invoice_id = ?').run(id);
+      db.prepare(`UPDATE invoices SET supplier_id=?, invoice_number=?, invoice_date=?, due_date=?, total_imponibile_cents=?, total_iva_cents=?, total_cents=?, pdf_path=?, notes=? WHERE id=?`).run(parseInt(supplier_id, 10), invoice_number.trim(), invoice_date, due_date || null, sumImponibile, sumIva, totalCents, newPdfPath, notes || null, id);
+      const insItem = db.prepare(`INSERT INTO invoice_items (restaurant_id, invoice_id, ingredient_id, description, quantity, unit, unit_price_cents, iva_percent, imponibile_cents, iva_cents, total_cents) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      for (const r of rows) insItem.run(id, r.ingredient_id, r.description, r.quantity, r.unit, r.unit_price_cents, r.iva_percent, r.imponibile_cents, r.iva_cents, r.total_cents);
+      for (const r of rows) {
+        if (!r.ingredient_id) continue;
+        const ing = db.prepare('SELECT unit FROM ingredients WHERE id = ?').get(r.ingredient_id);
+        if (!ing) continue;
+        let baseQty;
+        try { baseQty = qtyToBase(r.quantity, r.unit || ing.unit, ing.unit); }
+        catch (e) { throw new Error('Riga ' + (r.description || r.ingredient_id) + ': ' + e.message); }
+        db.prepare('UPDATE ingredients SET stock_quantity = stock_quantity + ? WHERE id = ?').run(Math.round(baseQty), r.ingredient_id);
+      }
+    })();
+    if (req.file && existing.pdf_path && existing.pdf_path !== newPdfPath && fs.existsSync(existing.pdf_path)) {
+      try { fs.unlinkSync(existing.pdf_path); } catch (_) {}
+    }
+    res.json({ success: true });
+  } catch (e) {
+    if (req.file && fs.existsSync(req.file.path)) { try { fs.unlinkSync(req.file.path); } catch (_) {} }
+    if (e.code === 'SQLITE_CONSTRAINT_UNIQUE') return res.status(409).json({ error: 'Numero fattura già esistente per il fornitore.' });
+    console.error(e);
+    res.status(500).json({ error: e.message || 'Errore.' });
+  }
+});
+app.patch('/api/invoices/:id/paid', requireRole(['admin']), (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const { is_paid, paid_method } = req.body;
+  const paidAt = is_paid ? new Date().toISOString().slice(0,10) : null;
+  db.prepare('UPDATE invoices SET is_paid = ?, paid_at = ?, paid_method = ? WHERE id = ? AND restaurant_id = 1').run(is_paid ? 1 : 0, paidAt, is_paid ? (paid_method || null) : null, id);
+  res.json({ success: true });
+});
+app.delete('/api/invoices/:id', requireRole(['admin']), (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const inv = db.prepare('SELECT * FROM invoices WHERE id = ? AND restaurant_id = 1').get(id);
+  if (!inv) return res.status(404).json({ error: 'Fattura non trovata.' });
+  try {
+    db.transaction(() => {
+      const items = db.prepare('SELECT * FROM invoice_items WHERE invoice_id = ?').all(id);
+      for (const it of items) {
+        if (!it.ingredient_id) continue;
+        const ing = db.prepare('SELECT unit FROM ingredients WHERE id = ?').get(it.ingredient_id);
+        if (!ing) continue;
+        let baseQty;
+        try { baseQty = qtyToBase(it.quantity, it.unit || ing.unit, ing.unit); } catch (e) { continue; }
+        db.prepare('UPDATE ingredients SET stock_quantity = stock_quantity - ? WHERE id = ?').run(Math.round(baseQty), it.ingredient_id);
+      }
+      db.prepare('DELETE FROM invoices WHERE id = ?').run(id);
+    })();
+    if (inv.pdf_path && fs.existsSync(inv.pdf_path)) { try { fs.unlinkSync(inv.pdf_path); } catch (_) {} }
+    res.json({ success: true });
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: 'Errore.' });
+  }
 });
 
 app.get('/api/settings', (req, res) => { const rows = db.prepare(`SELECT key, value FROM settings WHERE restaurant_id = 1`).all(); const settings = {}; for (const r of rows) settings[r.key] = r.value; res.json(settings); });
