@@ -935,6 +935,38 @@ app.post('/api/orders/:id/cancel', requireRole(['admin', 'cassa']), (req, res) =
 });
 
 // Route: report vendite con fuso orario corretto (Italia)
+app.get('/api/reports/expenses', requireRole(['admin']), (req, res) => {
+  try {
+    const date = req.query.date || new Date().toISOString().split('T')[0];
+    const month = date.slice(0, 7);
+    const invs = db.prepare(`SELECT i.*, s.name AS supplier_name FROM invoices i JOIN suppliers s ON s.id = i.supplier_id WHERE i.restaurant_id = 1 AND substr(i.invoice_date, 1, 7) = ? ORDER BY i.invoice_date DESC`).all(month);
+    const bySupplier = {};
+    let totalCents = 0, paidCents = 0, unpaidCents = 0;
+    for (const inv of invs) {
+      totalCents += inv.total_cents;
+      if (inv.is_paid) paidCents += inv.total_cents;
+      else unpaidCents += inv.total_cents;
+      if (!bySupplier[inv.supplier_id]) bySupplier[inv.supplier_id] = { name: inv.supplier_name, count: 0, total_cents: 0, unpaid_cents: 0 };
+      bySupplier[inv.supplier_id].count += 1;
+      bySupplier[inv.supplier_id].total_cents += inv.total_cents;
+      if (!inv.is_paid) bySupplier[inv.supplier_id].unpaid_cents += inv.total_cents;
+    }
+    const today = new Date(date);
+    const upcoming = db.prepare(`SELECT i.id, i.invoice_number, i.due_date, i.total_cents, i.is_paid, s.name AS supplier_name FROM invoices i JOIN suppliers s ON s.id = i.supplier_id WHERE i.restaurant_id = 1 AND i.is_paid = 0 AND i.due_date IS NOT NULL ORDER BY i.due_date ASC LIMIT 20`).all();
+    const upcomingWithDays = upcoming.map(u => {
+      const due = new Date(u.due_date);
+      const diff = Math.round((due - today) / (1000 * 60 * 60 * 24));
+      return { ...u, days_until: diff };
+    });
+    res.json({
+      month,
+      summary: { invoice_count: invs.length, total_cents: totalCents, paid_cents: paidCents, unpaid_cents: unpaidCents },
+      by_supplier: Object.values(bySupplier).sort((a, b) => b.total_cents - a.total_cents),
+      upcoming_due: upcomingWithDays
+    });
+  } catch (err) { console.error(err); res.status(500).json({ error: 'Errore.' }); }
+});
+
 app.get('/api/reports/margin', requireRole(['admin']), (req, res) => {
   try {
     const date = req.query.date || new Date().toISOString().split('T')[0];

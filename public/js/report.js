@@ -12,14 +12,16 @@ async function loadReport() {
   const date = document.getElementById('report-date').value;
   if (!date) return;
   try {
-    const [salesData, paymentsData, marginData] = await Promise.all([
+    const [salesData, paymentsData, marginData, expensesData] = await Promise.all([
       API.get(`/api/reports/sales?date=${date}`),
       API.get(`/api/reports/payments?date=${date}`).catch(() => null),
-      API.get(`/api/reports/margin?date=${date}`).catch(() => null)
+      API.get(`/api/reports/margin?date=${date}`).catch(() => null),
+      API.get(`/api/reports/expenses?date=${date}`).catch(() => null)
     ]);
     renderReport(salesData);
     if (paymentsData) renderPayments(paymentsData);
     if (marginData) renderMargin(marginData);
+    if (expensesData) renderExpenses(expensesData);
   } catch (err) { console.error(err); alert('Errore nel caricamento.'); }
 }
 
@@ -164,4 +166,42 @@ function renderMargin(data) {
     </div>`;
   }).join('');
   container.innerHTML = rows;
+}
+
+function renderExpenses(data) {
+  const valuta = settings.valuta || '€';
+  const sum = document.getElementById('expenses-summary');
+  const bySup = document.getElementById('expenses-by-supplier');
+  const upc = document.getElementById('expenses-upcoming');
+  if (!sum || !bySup || !upc) return;
+  const s = data.summary;
+  if (s.invoice_count === 0) {
+    sum.innerHTML = '<p style="color:#666;">Nessuna fattura per il mese ' + data.month + '.</p>';
+    bySup.innerHTML = '';
+    upc.innerHTML = '';
+    return;
+  }
+  sum.innerHTML = '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:0.8rem;margin-bottom:1rem;">' +
+    '<div style="background:#fff3e0;padding:0.8rem;border-radius:6px;"><div style="font-size:0.75rem;color:#666;text-transform:uppercase;font-weight:700;">Totale fatture</div><div style="font-size:1.4rem;font-weight:700;color:#e65100;">' + formatPrice(s.total_cents, valuta) + '</div><div style="font-size:0.75rem;color:#666;">' + s.invoice_count + ' fatture</div></div>' +
+    '<div style="background:#e8f5e9;padding:0.8rem;border-radius:6px;"><div style="font-size:0.75rem;color:#666;text-transform:uppercase;font-weight:700;">Pagato</div><div style="font-size:1.4rem;font-weight:700;color:#2e7d32;">' + formatPrice(s.paid_cents, valuta) + '</div></div>' +
+    '<div style="background:#ffebee;padding:0.8rem;border-radius:6px;"><div style="font-size:0.75rem;color:#666;text-transform:uppercase;font-weight:700;">Da pagare</div><div style="font-size:1.4rem;font-weight:700;color:#c62828;">' + formatPrice(s.unpaid_cents, valuta) + '</div></div>' +
+  '</div>';
+
+  if (data.by_supplier.length > 0) {
+    bySup.innerHTML = '<h3 style="font-size:0.95rem;margin-top:1rem;margin-bottom:0.3rem;color:#444;">Per fornitore</h3>' + data.by_supplier.map(s => {
+      const unpaidLabel = s.unpaid_cents > 0 ? ' <span style="color:#c62828;font-weight:600;">(' + formatPrice(s.unpaid_cents, valuta) + ' da pagare)</span>' : '';
+      return '<div class="list-row"><span><strong>' + escapeHtml(s.name) + '</strong> <small style="color:#666;">(' + s.count + ' fatt.)</small>' + unpaidLabel + '</span><span style="font-weight:600;">' + formatPrice(s.total_cents, valuta) + '</span></div>';
+    }).join('');
+  } else bySup.innerHTML = '';
+
+  if (data.upcoming_due.length > 0) {
+    const urgent = data.upcoming_due.filter(u => u.days_until <= 7);
+    const title = urgent.length > 0 ? '⏰ Scadenze imminenti' : '📅 Prossime scadenze';
+    upc.innerHTML = '<h3 style="font-size:0.95rem;margin-top:1rem;margin-bottom:0.3rem;color:' + (urgent.length > 0 ? '#c62828' : '#444') + ';">' + title + '</h3>' + data.upcoming_due.slice(0, 8).map(u => {
+      const dayLabel = u.days_until < 0 ? 'SCADUTA da ' + Math.abs(u.days_until) + 'gg' : u.days_until === 0 ? 'Oggi' : u.days_until + 'gg';
+      const dayColor = u.days_until <= 7 ? '#c62828' : u.days_until <= 30 ? '#f57c00' : '#666';
+      const dateStr = u.due_date.split('-').reverse().join('/');
+      return '<div class="list-row"><span><strong>' + escapeHtml(u.supplier_name) + '</strong> · N. ' + escapeHtml(u.invoice_number) + ' <small style="color:#666;">scade ' + dateStr + '</small></span><span><span style="color:' + dayColor + ';font-weight:600;margin-right:0.5rem;">' + dayLabel + '</span><span style="font-weight:600;">' + formatPrice(u.total_cents, valuta) + '</span></span></div>';
+    }).join('');
+  } else upc.innerHTML = '';
 }
