@@ -377,6 +377,58 @@ app.delete('/api/errors', requireRole(['admin']), (req, res) => {
   res.json({ deleted: r.changes });
 });
 
+// ==== ZONE ====
+app.get('/api/zones', requireRole(['admin','cassa']), (req, res) => {
+  const rows = db.prepare(`SELECT z.*, (SELECT COUNT(*) FROM customers WHERE zone_id = z.id) AS customer_count, (SELECT COUNT(*) FROM orders WHERE zone_id = z.id AND status != 'annullato' AND date(created_at) >= date('now','-30 day')) AS order_count_30d FROM zones z WHERE z.restaurant_id = 1 ORDER BY z.name`).all();
+  res.json(rows);
+});
+app.post('/api/zones', requireRole(['admin']), (req, res) => {
+  const { name, color, notes } = req.body;
+  if (!name || !name.trim()) return res.status(400).json({ error: 'Nome obbligatorio.' });
+  try {
+    const i = db.prepare(`INSERT INTO zones (restaurant_id, name, color, notes) VALUES (1, ?, ?, ?)`).run(name.trim(), color || '#1976d2', notes || null);
+    res.status(201).json(db.prepare('SELECT * FROM zones WHERE id = ?').get(i.lastInsertRowid));
+  } catch (e) {
+    if (e.code === 'SQLITE_CONSTRAINT_UNIQUE') return res.status(409).json({ error: 'Zona con questo nome già esistente.' });
+    console.error(e); res.status(500).json({ error: 'Errore.' });
+  }
+});
+app.put('/api/zones/:id', requireRole(['admin']), (req, res) => {
+  const { name, color, notes } = req.body;
+  if (!name || !name.trim()) return res.status(400).json({ error: 'Nome obbligatorio.' });
+  try {
+    db.prepare(`UPDATE zones SET name=?, color=?, notes=? WHERE id=? AND restaurant_id=1`).run(name.trim(), color || '#1976d2', notes || null, parseInt(req.params.id, 10));
+    res.json({ success: true });
+  } catch (e) {
+    if (e.code === 'SQLITE_CONSTRAINT_UNIQUE') return res.status(409).json({ error: 'Nome duplicato.' });
+    console.error(e); res.status(500).json({ error: 'Errore.' });
+  }
+});
+app.delete('/api/zones/:id', requireRole(['admin']), (req, res) => {
+  try {
+    db.prepare('DELETE FROM zones WHERE id = ? AND restaurant_id = 1').run(parseInt(req.params.id, 10));
+    res.json({ success: true });
+  } catch (e) {
+    if (e.code && e.code.startsWith('SQLITE_CONSTRAINT')) return res.status(409).json({ error: 'Zona in uso.' });
+    console.error(e); res.status(500).json({ error: 'Errore.' });
+  }
+});
+
+// Aggiorna zona + coordinate di un cliente
+app.patch('/api/customers/:id/location', requireRole(['admin','cassa']), (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const { zone_id, latitude, longitude } = req.body;
+  const zid = zone_id ? parseInt(zone_id, 10) : null;
+  const lat = (latitude === null || latitude === undefined || latitude === '') ? null : Number(latitude);
+  const lng = (longitude === null || longitude === undefined || longitude === '') ? null : Number(longitude);
+  if (lat !== null && (isNaN(lat) || lat < -90 || lat > 90)) return res.status(400).json({ error: 'Latitudine non valida.' });
+  if (lng !== null && (isNaN(lng) || lng < -180 || lng > 180)) return res.status(400).json({ error: 'Longitudine non valida.' });
+  const ex = db.prepare('SELECT id FROM customers WHERE id = ? AND restaurant_id = 1').get(id);
+  if (!ex) return res.status(404).json({ error: 'Cliente non trovato.' });
+  db.prepare('UPDATE customers SET zone_id=?, latitude=?, longitude=? WHERE id=?').run(zid, lat, lng, id);
+  res.json({ success: true });
+});
+
 app.get('/api/settings', (req, res) => { const rows = db.prepare(`SELECT key, value FROM settings WHERE restaurant_id = 1`).all(); const settings = {}; for (const r of rows) settings[r.key] = r.value; res.json(settings); });
 app.put('/api/settings', requireRole(['admin']), (req, res) => { const upsert = db.prepare(`INSERT INTO settings (restaurant_id, key, value) VALUES (1, ?, ?) ON CONFLICT (restaurant_id, key) DO UPDATE SET value = excluded.value`); const applyAll = db.transaction((entries) => { for (const [k, v] of entries) upsert.run(k, String(v)); }); applyAll(Object.entries(req.body)); res.json({ success: true }); });
 
@@ -525,7 +577,13 @@ app.post('/api/orders', requireRole(['admin', 'cassa']), (req, res) => {
       righePronte.push({ menu_item_id: piatto.id, second_menu_item_id: secondPiatto ? secondPiatto.id : null, size, quantity: it.quantity, unit_price_cents: prezzoUnitario, notes: it.notes || null, modifiers });
     }
     const orderId = db.transaction(() => {
-      const info = db.prepare(`INSERT INTO orders (restaurant_id, customer_id, order_type, status, total_cents, delivery_address, notes, scheduled_for) VALUES (1, ?, ?, 'nuovo', ?, ?, ?, ?)`).run(customer_id || null, order_type, total_cents, delivery_address || null, notes || null, scheduled_for);
+      // Eredita zona e coordinate dal cliente se non specificate
+      let finalZone = null, finalLat = null, finalLng = null;
+      if (customer_id) {
+        const cust = db.prepare('SELECT zone_id, latitude, longitude FROM customers WHERE id = ?').get(customer_id);
+        if (cust) { finalZone = cust.zone_id; finalLat = cust.latitude; finalLng = cust.longitude; }
+      }
+      const info = db.prepare(`INSERT INTO orders (restaurant_id, customer_id, order_type, status, total_cents, delivery_address, notes, scheduled_for, zone_id, delivery_lat, delivery_lng) VALUES (1, ?, ?, 'nuovo', ?, ?, ?, ?, ?, ?, ?)`).run(customer_id || null, order_type, total_cents, delivery_address || null, notes || null, scheduled_for, finalZone, finalLat, finalLng);
       const insertItem = db.prepare(`INSERT INTO order_items (restaurant_id, order_id, menu_item_id, second_menu_item_id, quantity, unit_price_cents, notes, size) VALUES (1, ?, ?, ?, ?, ?, ?, ?)`);
       const insertModifier = db.prepare(`INSERT INTO order_item_modifiers (restaurant_id, order_item_id, ingredient_id, action, price_adjustment_cents, half) VALUES (1, ?, ?, ?, ?, ?)`);
       const getRecipe = db.prepare(`SELECT ingredient_id, quantity FROM recipe_items WHERE menu_item_id = ?`);

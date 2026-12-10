@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Zone</title>
+  <link rel="stylesheet" href="/css/style.css">
+  <style>
+    .zone-row { display: flex; justify-content: space-between; align-items: center; padding: 0.8rem; border-bottom: 1px solid var(--colore-bordo); gap: 0.5rem; flex-wrap: wrap; }
+    .zone-color { display: inline-block; width: 14px; height: 14px; border-radius: 50%; margin-right: 0.4rem; vertical-align: middle; }
+  </style>
+  <link rel="manifest" href="/manifest.json">
+  <meta name="theme-color" content="#e65100">
+  <link rel="icon" type="image/svg+xml" href="/icons/icon.svg">
+  <link rel="apple-touch-icon" href="/icons/icon.svg">
+</head>
+<body>
+  <header>
+    <nav class="back-bar"><a href="/">← Home</a></nav>
+    <h1>🗺️ Zone</h1>
+    <p class="subtitle">Raggruppa clienti per zona geografica</p>
+  </header>
+  <main>
+    <div id="message-box"></div>
+    <div class="section">
+      <button type="button" onclick="openForm()" style="width:100%;">➕ Nuova zona</button>
+    </div>
+    <div class="section" id="form-section" style="display:none;">
+      <h2 id="form-title">➕ Nuova zona</h2>
+      <form id="zone-form">
+        <input type="hidden" id="zone-id">
+        <div class="form-group"><label for="z-name">Nome *</label><input type="text" id="z-name" required placeholder="es. Centro, Nord, Via Roma" style="width:100%; padding:0.55rem; border:1px solid var(--colore-bordo); border-radius:var(--raggio); font-size:1rem;"></div>
+        <div class="form-group"><label for="z-color">Colore</label><input type="color" id="z-color" value="#1976d2" style="width:100%; height:40px; border:1px solid var(--colore-bordo); border-radius:var(--raggio);"></div>
+        <div class="form-group"><label for="z-notes">Note</label><input type="text" id="z-notes" placeholder="es. Piazza e dintorni" style="width:100%; padding:0.55rem; border:1px solid var(--colore-bordo); border-radius:var(--raggio); font-size:1rem;"></div>
+        <div style="display:flex; gap:0.5rem;">
+          <button type="button" onclick="closeForm()" style="background:#999; flex:1;">Annulla</button>
+          <button type="submit" style="flex:2;">Salva</button>
+        </div>
+      </form>
+    </div>
+    <div class="section">
+      <h2>Elenco zone</h2>
+      <div id="zones-list"><p style="color:#666;">Caricamento...</p></div>
+    </div>
+  </main>
+  <script src="/js/common.js"></script>
+  <script src="/js/zones.js"></script>
+  <script src="/js/pwa-register.js" defer></script>
+</body>
+</html>
