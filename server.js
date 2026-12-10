@@ -365,11 +365,6 @@ app.delete('/api/invoices/:id', requireRole(['admin']), (req, res) => {
   }
 });
 
-// ==== DEBUG (test error logger) ====
-app.get('/api/debug/throw', requireRole(['admin']), (req, res) => {
-  throw new Error('Test error logger: ' + new Date().toISOString());
-});
-
 // ==== ERROR LOG (self-hosted) ====
 app.get('/api/errors', requireRole(['admin']), (req, res) => {
   const limit = Math.min(parseInt(req.query.limit, 10) || 100, 500);
