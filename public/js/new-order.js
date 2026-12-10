@@ -337,6 +337,7 @@ function selectCustomer(c) {
   document.getElementById('selected-badge').innerHTML = `✅ Cliente: <strong>${escapeHtml(c.name)}</strong>${c.phone ? ' · ' + escapeHtml(c.phone) : ''} <button type="button" onclick="clearSelectedCustomer()" style="margin-left:0.5rem; background:#999; padding:0.25rem 0.7rem; font-size:0.8rem; border-radius:4px; border:none; color:white; cursor:pointer;">Cambia</button>`;
   document.getElementById('selected-badge').style.display = 'block';
   document.getElementById('customer-picker').style.display = 'none';
+  updateSlotSuggestion();
 }
 
 function clearSelectedCustomer() {
@@ -345,6 +346,7 @@ function clearSelectedCustomer() {
   document.getElementById('customer-picker').style.display = 'block';
   document.getElementById('nc-name').value = ''; document.getElementById('nc-phone').value = ''; document.getElementById('nc-address').value = '';
   document.getElementById('nc-live-results').innerHTML = ''; document.getElementById('customer-search').value = ''; document.getElementById('customer-results').innerHTML = '';
+  updateSlotSuggestion();
 }
 
 async function saveOrSelectCustomer() {
@@ -559,3 +561,44 @@ function confirmHalfOrder() {
   renderCart();
 }
 
+// ==== SUGGERIMENTO SLOT BASATO SU ZONA ====
+let _suggestionTimer = null;
+
+function updateSlotSuggestion() {
+  if (_suggestionTimer) clearTimeout(_suggestionTimer);
+  _suggestionTimer = setTimeout(_doUpdateSlotSuggestion, 300);
+}
+
+async function _doUpdateSlotSuggestion() {
+  const el = document.getElementById('slot-suggestion');
+  if (!el) return;
+  if (orderType !== 'consegna') { el.style.display = 'none'; return; }
+  const cid = document.getElementById('customer-select').value;
+  if (!cid) { el.style.display = 'none'; return; }
+  const customer = customers.find(c => String(c.id) === String(cid));
+  if (!customer || !customer.zone_id) { el.style.display = 'none'; return; }
+  try {
+    const today = new Date().toISOString().slice(0, 10);
+    const data = await API.get('/api/orders/nearby?date=' + today + '&zone_id=' + customer.zone_id);
+    if (!data || data.total_orders === 0 || !data.suggested_slot) { el.style.display = 'none'; return; }
+    const otherSlots = data.by_slot.filter(b => b.slot !== data.suggested_slot);
+    let html = '<div style="background:#fff3e0; border-left:4px solid #ff9800; padding:0.8rem 1rem; border-radius:4px; font-size:0.9rem;">';
+    html += '<div style="font-weight:700; color:#e65100; margin-bottom:0.3rem;">📦 Suggerimento zona</div>';
+    html += '<div>Nella stessa zona ci sono già <strong>' + data.suggested_count + ' ordini</strong> alle <strong>' + data.suggested_slot + '</strong>.';
+    if (otherSlots.length > 0) {
+      const othersStr = otherSlots.map(b => b.slot + ' (' + b.count + ')').join(', ');
+      html += ' Altri slot: ' + othersStr + '.';
+    }
+    html += '</div>';
+    html += '<button type="button" onclick="applySuggestedSlot(\'' + data.suggested_slot + '\')" style="margin-top:0.5rem; background:#e65100; padding:0.4rem 0.9rem; font-size:0.85rem;">Usa ' + data.suggested_slot + '</button>';
+    html += '</div>';
+    el.innerHTML = html;
+    el.style.display = 'block';
+  } catch (err) { el.style.display = 'none'; }
+}
+
+function applySuggestedSlot(time) {
+  const slot = timeSlots.find(x => x.time === time);
+  if (!slot) { showMessage('⚠️ Slot ' + time + ' non più disponibile.', 'error'); return; }
+  selectSlot(time);
+}
