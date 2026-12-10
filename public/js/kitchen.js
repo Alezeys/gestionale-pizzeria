@@ -5,11 +5,23 @@ let audioEnabled = true;
 let audioCtx = null;
 let allOrders = [];
 
+let currentKitchenView = 'orders';
+
 async function initKitchen() {
   settings = await loadAndApplySettings();
   await loadOrders();
+  document.getElementById('prep-date').value = new Date().toISOString().slice(0, 10);
   refreshInterval = setInterval(loadOrders, 5000);
   document.addEventListener('click', () => { if (!audioCtx) { try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch(e) {} } }, { once: true });
+}
+
+function setKitchenView(v) {
+  currentKitchenView = v;
+  document.getElementById('view-orders').style.display = v === 'orders' ? 'block' : 'none';
+  document.getElementById('view-prep').style.display = v === 'prep' ? 'block' : 'none';
+  document.getElementById('tab-orders').classList.toggle('active', v === 'orders');
+  document.getElementById('tab-prep').classList.toggle('active', v === 'prep');
+  if (v === 'prep') loadPrepTasks();
 }
 
 function playNewOrderSound() {
@@ -111,3 +123,74 @@ function printAllNew() { const n = allOrders.filter(o => o.status === 'nuovo'); 
 function escapeHtml(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 
 initKitchen();
+
+// ==== PREPARAZIONE CUCINA ====
+let prepTasks = [];
+
+async function loadPrepTasks() {
+  const date = document.getElementById('prep-date').value || new Date().toISOString().slice(0, 10);
+  try {
+    const data = await API.get('/api/prep-tasks?date=' + date);
+    prepTasks = data.tasks || [];
+    renderPrepTasks();
+    updatePrepBadge();
+  } catch (err) {
+    document.getElementById('prep-list').innerHTML = '<p style="color:#d32f2f;">❌ ' + escapeHtml(err.message) + '</p>';
+  }
+}
+
+async function regeneratePrep() {
+  const date = document.getElementById('prep-date').value || new Date().toISOString().slice(0, 10);
+  try {
+    const r = await API.post('/api/prep-tasks/generate', { date });
+    showMessage('✅ ' + r.created + ' nuovi, ' + r.updated + ' aggiornati.', 'success');
+    await loadPrepTasks();
+  } catch (err) { showMessage('❌ ' + err.message, 'error'); }
+}
+
+function updatePrepBadge() {
+  const urgenti = prepTasks.filter(t => t.priority === 'urgente' && t.status === 'da_fare').length;
+  const badge = document.getElementById('prep-count');
+  if (urgenti > 0) { badge.textContent = urgenti; badge.style.display = 'inline-block'; }
+  else badge.style.display = 'none';
+}
+
+function renderPrepTasks() {
+  const container = document.getElementById('prep-list');
+  const progress = document.getElementById('prep-progress-bar');
+  const summary = document.getElementById('prep-summary');
+  const done = prepTasks.filter(t => t.status === 'fatto' || t.status === 'saltato').length;
+  const total = prepTasks.length;
+  summary.textContent = total > 0 ? done + ' / ' + total + ' completati' : '';
+  if (total > 0) { progress.style.display = 'block'; progress.firstElementChild.style.width = Math.round(done / total * 100) + '%'; }
+  else progress.style.display = 'none';
+  if (total === 0) { container.innerHTML = '<p style="color:#666;">Nessun task per questa data. Clicca "Rigenera lista".</p>'; return; }
+  const urgenti = prepTasks.filter(t => t.priority === 'urgente');
+  const alte = prepTasks.filter(t => t.priority === 'alta');
+  const normali = prepTasks.filter(t => t.priority === 'normale');
+  function section(title, color, arr) {
+    if (arr.length === 0) return '';
+    return '<div class="prep-section-title" style="color:' + color + ';">' + title + ' (' + arr.length + ')</div>' + arr.map(renderPrepTask).join('');
+  }
+  container.innerHTML = section('🔴 Urgente', '#c62828', urgenti) + section('🟡 Alta priorità', '#f57c00', alte) + section('🟢 Normale', '#2e7d32', normali);
+}
+
+function renderPrepTask(t) {
+  const isDone = t.status === 'fatto' || t.status === 'saltato';
+  const stars = '★'.repeat(t.complexity) + '☆'.repeat(5 - t.complexity);
+  const statusLabel = { da_fare: '', in_corso: 'IN CORSO', fatto: '✓ FATTO', saltato: 'SALTATO' }[t.status] || '';
+  const statusBadge = statusLabel ? '<span style="background:#1976d2;color:white;padding:0.15rem 0.4rem;border-radius:4px;font-size:0.7rem;font-weight:700;margin-left:0.4rem;">' + statusLabel + '</span>' : '';
+  let actions = '';
+  if (t.status === 'da_fare') actions = '<button onclick="setPrepStatus(' + t.id + ', \'in_corso\')" style="background:#ff9800;padding:0.5rem 0.9rem;font-size:0.85rem;">Inizia</button><button onclick="setPrepStatus(' + t.id + ', \'fatto\')" style="background:#2e7d32;padding:0.5rem 0.9rem;font-size:0.85rem;">Fatto</button>';
+  else if (t.status === 'in_corso') actions = '<button onclick="setPrepStatus(' + t.id + ', \'fatto\')" style="background:#2e7d32;padding:0.5rem 0.9rem;font-size:0.85rem;">Fatto</button><button onclick="setPrepStatus(' + t.id + ', \'da_fare\')" style="background:#999;padding:0.5rem 0.9rem;font-size:0.85rem;">Annulla</button>';
+  else if (t.status === 'fatto') actions = '<button onclick="setPrepStatus(' + t.id + ', \'da_fare\')" style="background:#999;padding:0.5rem 0.9rem;font-size:0.85rem;">Riapri</button>';
+  else if (t.status === 'saltato') actions = '<button onclick="setPrepStatus(' + t.id + ', \'da_fare\')" style="background:#999;padding:0.5rem 0.9rem;font-size:0.85rem;">Riprendi</button>';
+  return '<div class="prep-task ' + t.priority + (isDone ? ' fatto' : '') + '"><div class="info"><div class="name">' + escapeHtml(t.ingredient_name) + statusBadge + '</div><div class="meta">⏱ ' + t.prep_time_min + 'min · Complessità ' + stars + ' · Stock: ' + Math.round(t.stock_quantity) + ' ' + t.unit + '</div></div><div class="qty">' + Math.round(t.quantity_to_prep) + ' ' + t.unit + '</div><div style="display:flex;gap:0.3rem;">' + actions + '</div></div>';
+}
+
+async function setPrepStatus(id, status) {
+  try {
+    await API.patch('/api/prep-tasks/' + id, { status });
+    await loadPrepTasks();
+  } catch (err) { showMessage('❌ ' + err.message, 'error'); }
+}

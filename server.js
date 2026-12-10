@@ -377,6 +377,74 @@ app.delete('/api/errors', requireRole(['admin']), (req, res) => {
   res.json({ deleted: r.changes });
 });
 
+// ==== PREPARAZIONE CUCINA ====
+// Genera i task di preparazione per una data (default oggi).
+// Logica:
+//   consumo_medio_14gg = somma consumo ingredienti / 14
+//   fattore_giorno = ven/sab 1.5x, dom-gio 1x
+//   quantity_to_prep = max(0, consumo_previsto - stock_attuale)
+//   priority = urgente se stock=0 o < soglia/2; alta se stock < consumo; normale altrimenti
+app.post('/api/prep-tasks/generate', requireRole(['admin','cucina']), (req, res) => {
+  try {
+    const targetDate = (req.body && req.body.date) || new Date().toISOString().slice(0, 10);
+    const dow = new Date(targetDate + 'T12:00:00').getDay(); // 0=dom, 6=sab
+    const factor = (dow === 5 || dow === 6) ? 1.5 : 1.0;
+    const ingRows = db.prepare('SELECT id, name, unit, stock_quantity, low_stock_threshold, prep_time_min, prep_complexity FROM ingredients WHERE restaurant_id = 1').all();
+    const startDate = new Date(Date.now() - 14 * 86400000).toISOString().slice(0, 10);
+    let created = 0, updated = 0, skipped = 0;
+    for (const ing of ingRows) {
+      // Consumo 14gg: somma delle quantita' (in unita' base) consumate da ricette negli ordini completati
+      const consumed = db.prepare(`SELECT COALESCE(SUM(ri.quantity * oi.quantity), 0) AS q FROM order_items oi JOIN orders o ON o.id = oi.order_id JOIN recipe_items ri ON ri.menu_item_id = oi.menu_item_id WHERE o.restaurant_id = 1 AND o.status != 'annullato' AND date(o.created_at) >= ? AND ri.ingredient_id = ?`).get(startDate, ing.id).q;
+      const avgDaily = consumed / 14;
+      const expected = Math.round(avgDaily * factor);
+      if (expected === 0 && ing.stock_quantity >= ing.low_stock_threshold) { skipped++; continue; }
+      const toPrep = Math.max(0, expected - ing.stock_quantity);
+      if (toPrep === 0 && ing.stock_quantity > ing.low_stock_threshold) { skipped++; continue; }
+      let priority = 'normale';
+      if (ing.stock_quantity === 0 || ing.stock_quantity < Math.round(ing.low_stock_threshold / 2)) priority = 'urgente';
+      else if (ing.stock_quantity < expected) priority = 'alta';
+      const existing = db.prepare('SELECT id FROM prep_tasks WHERE restaurant_id = 1 AND ingredient_id = ? AND target_date = ?').get(ing.id, targetDate);
+      if (existing) {
+        db.prepare('UPDATE prep_tasks SET quantity_to_prep=?, priority=?, prep_time_min=?, complexity=?, updated_at=CURRENT_TIMESTAMP WHERE id=?').run(toPrep, priority, ing.prep_time_min || 1, ing.prep_complexity || 1, existing.id);
+        updated++;
+      } else {
+        db.prepare('INSERT INTO prep_tasks (restaurant_id, ingredient_id, target_date, quantity_to_prep, unit, priority, prep_time_min, complexity) VALUES (1, ?, ?, ?, ?, ?, ?, ?)').run(ing.id, targetDate, toPrep, ing.unit, priority, ing.prep_time_min || 1, ing.prep_complexity || 1);
+        created++;
+      }
+    }
+    res.json({ date: targetDate, created, updated, skipped, total_ingredients: ingRows.length });
+  } catch (err) { logError('POST /api/prep-tasks/generate', err); res.status(500).json({ error: err.message }); }
+});
+
+app.get('/api/prep-tasks', requireRole(['admin','cucina']), (req, res) => {
+  const date = req.query.date || new Date().toISOString().slice(0, 10);
+  const rows = db.prepare(`SELECT t.*, i.name AS ingredient_name, i.stock_quantity FROM prep_tasks t JOIN ingredients i ON i.id = t.ingredient_id WHERE t.restaurant_id = 1 AND t.target_date = ? ORDER BY CASE t.priority WHEN 'urgente' THEN 1 WHEN 'alta' THEN 2 ELSE 3 END, t.prep_time_min DESC, t.id`).all(date);
+  res.json({ date, tasks: rows });
+});
+
+app.patch('/api/prep-tasks/:id', requireRole(['admin','cucina']), (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const { status, quantity_prepped, notes } = req.body;
+  const ex = db.prepare('SELECT id FROM prep_tasks WHERE id = ? AND restaurant_id = 1').get(id);
+  if (!ex) return res.status(404).json({ error: 'Task non trovato.' });
+  const VALID_STATUS = ['da_fare','in_corso','fatto','saltato'];
+  if (status && !VALID_STATUS.includes(status)) return res.status(400).json({ error: 'Stato non valido.' });
+  const fields = []; const params = [];
+  if (status) { fields.push('status = ?'); params.push(status); }
+  if (quantity_prepped !== undefined) { fields.push('quantity_prepped = ?'); params.push(parseInt(quantity_prepped, 10) || 0); }
+  if (notes !== undefined) { fields.push('notes = ?'); params.push(notes || null); }
+  if (fields.length === 0) return res.status(400).json({ error: 'Nessun campo da aggiornare.' });
+  fields.push('updated_at = CURRENT_TIMESTAMP');
+  params.push(id);
+  db.prepare('UPDATE prep_tasks SET ' + fields.join(', ') + ' WHERE id = ?').run(...params);
+  res.json({ success: true });
+});
+
+app.delete('/api/prep-tasks/:id', requireRole(['admin']), (req, res) => {
+  db.prepare('DELETE FROM prep_tasks WHERE id = ? AND restaurant_id = 1').run(parseInt(req.params.id, 10));
+  res.json({ success: true });
+});
+
 // ==== NEARBY / CLUSTERING ====
 // Dato una zona e una data, raggruppa ordini di consegna per slot (HH:MM)
 app.get('/api/orders/nearby', requireRole(['admin','cassa']), (req, res) => {

@@ -24,6 +24,21 @@
     .empty-col { color: #666; text-align: center; padding: 2rem; font-style: italic; background: rgba(0,0,0,0.02); border-radius: var(--raggio); }
     .header-btn { background: rgba(255,255,255,0.2); border: 1px solid white; color: white; padding: 0.3rem 0.7rem; border-radius: 4px; cursor: pointer; font-size: 0.8rem; margin-left: 0.6rem; }
     .header-btn:hover { background: rgba(255,255,255,0.35); }
+    .tab-bar { display: flex; gap: 0.5rem; margin-bottom: 1rem; }
+    .tab-bar button { flex: 1; padding: 0.7rem; font-size: 0.95rem; background: #999; }
+    .tab-bar button.active { background: #1976d2; }
+    .prep-task { background: white; border-radius: var(--raggio); padding: 0.9rem 1rem; margin-bottom: 0.6rem; box-shadow: var(--ombra); display: flex; justify-content: space-between; align-items: center; gap: 0.6rem; flex-wrap: wrap; border-left: 5px solid #ccc; }
+    .prep-task.urgente { border-left-color: #c62828; background: #fffafa; }
+    .prep-task.alta { border-left-color: #f57c00; }
+    .prep-task.normale { border-left-color: #2e7d32; }
+    .prep-task.fatto { opacity: 0.55; }
+    .prep-task .info { flex: 1; min-width: 180px; }
+    .prep-task .name { font-weight: 700; font-size: 1rem; }
+    .prep-task .meta { font-size: 0.8rem; color: #666; margin-top: 0.2rem; }
+    .prep-task .qty { font-size: 1.2rem; font-weight: 700; color: var(--colore-principale); }
+    .prep-progress { background: #e0e0e0; border-radius: 10px; height: 8px; overflow: hidden; margin-bottom: 1rem; }
+    .prep-progress > div { background: #2e7d32; height: 100%; transition: width 0.3s; }
+    .prep-section-title { font-size: 1rem; font-weight: 700; margin: 1.2rem 0 0.6rem 0; }
   </style>
   <link rel="manifest" href="/manifest.json">
   <meta name="theme-color" content="#e65100">
@@ -41,6 +56,11 @@
   </header>
   <main>
     <div id="message-box"></div>
+    <div class="tab-bar">
+      <button type="button" id="tab-orders" class="active" onclick="setKitchenView('orders')">📋 Ordini</button>
+      <button type="button" id="tab-prep" onclick="setKitchenView('prep')">🧑‍🍳 Preparazione <span id="prep-count" style="background:#c62828;color:white;padding:0.1rem 0.4rem;border-radius:8px;font-size:0.7rem;margin-left:0.3rem;display:none;"></span></button>
+    </div>
+    <div id="view-orders">
     <div class="kitchen-layout">
       <div>
         <h2 style="color: var(--colore-principale); font-size: 1.1rem; margin-bottom: 1rem;">📋 Da preparare</h2>
@@ -54,6 +74,16 @@
     <div style="margin-top: 2rem;">
       <h2 style="color: #2e7d32; font-size: 1.1rem; margin-bottom: 1rem;">✅ Pronti (in attesa di consegna/ritiro)</h2>
       <div id="col-ready" class="kitchen-layout"></div>
+    </div>
+    </div>
+    <div id="view-prep" style="display:none;">
+      <div style="display:flex; gap:0.5rem; align-items:center; margin-bottom:1rem; flex-wrap:wrap;">
+        <input type="date" id="prep-date" onchange="loadPrepTasks()" style="padding:0.5rem; border:1px solid var(--colore-bordo); border-radius:var(--raggio);">
+        <button type="button" onclick="regeneratePrep()" style="background:#e65100; padding:0.5rem 1rem; font-size:0.9rem;">🔄 Rigenera lista</button>
+        <span id="prep-summary" style="color:#666; font-size:0.9rem;"></span>
+      </div>
+      <div class="prep-progress" id="prep-progress-bar" style="display:none;"><div style="width:0%;"></div></div>
+      <div id="prep-list"><p style="color:#666;">Nessuna lista. Clicca "Rigenera lista".</p></div>
     </div>
   </main>
   <script src="/js/common.js"></script>
