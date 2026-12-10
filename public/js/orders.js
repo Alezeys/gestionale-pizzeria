@@ -2,11 +2,24 @@ let settings = {};
 let drivers = [];
 let currentOrders = [];
 
+let currentView = 'single';
+
 async function initOrdersPage() {
   settings = await loadAndApplySettings();
   await loadDrivers();
   await loadOrders();
   document.getElementById('filter-status').addEventListener('change', loadOrders);
+}
+
+function setView(v) {
+  currentView = v;
+  document.getElementById('single-view').style.display = v === 'single' ? 'block' : 'none';
+  document.getElementById('grouped-view').style.display = v === 'grouped' ? 'block' : 'none';
+  const tabS = document.getElementById('tab-single');
+  const tabG = document.getElementById('tab-grouped');
+  tabS.style.background = v === 'single' ? '#1976d2' : '#999';
+  tabG.style.background = v === 'grouped' ? '#1976d2' : '#999';
+  if (v === 'grouped') loadGrouped();
 }
 
 async function loadDrivers() { try { drivers = await API.get('/api/drivers?active=1'); } catch (err) { console.error(err); } }
@@ -91,3 +104,87 @@ function exportOrdersCSV() { window.location.href = '/api/export/orders.csv'; }
 function showMessage(text, type) { const box = document.getElementById('message-box'); box.innerHTML = `<div class="message ${type}">${text}</div>`; setTimeout(() => { box.innerHTML = ''; }, 4000); }
 function escapeHtml(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 initOrdersPage();
+
+// ==== VISTA RAGGRUPPATA ====
+let groupedMap = null;
+
+async function loadGrouped() {
+  try {
+    const today = new Date().toISOString().slice(0, 10);
+    const data = await API.get('/api/orders/groupable?date=' + today);
+    renderGrouped(data);
+  } catch (err) {
+    document.getElementById('grouped-list').innerHTML = '<p style="color:#d32f2f; text-align:center;">❌ ' + escapeHtml(err.message) + '</p>';
+  }
+}
+
+function renderGrouped(data) {
+  const c = document.getElementById('grouped-list');
+  const groups = data.groups || [];
+  if (groups.length === 0) {
+    c.innerHTML = '<p style="text-align:center; color:#666; padding:2rem;">Nessun ordine di consegna pronto o in consegna per oggi.</p>';
+    document.getElementById('grouped-map-wrap').style.display = 'none';
+    return;
+  }
+  const driverOpts = drivers.map(d => '<option value="' + d.id + '">' + escapeHtml(d.name) + '</option>').join('');
+  c.innerHTML = groups.map((g, i) => {
+    const ordersHtml = g.orders.map(o => {
+      const driverLabel = o.driver_name ? '<span style="color:#2e7d32;">→ ' + escapeHtml(o.driver_name) + '</span>' : '<span style="color:#c62828;">Non assegnato</span>';
+      return '<div style="display:flex; justify-content:space-between; padding:0.3rem 0; border-bottom:1px dashed #eee; font-size:0.88rem;"><span><strong>#' + o.id + '</strong> ' + escapeHtml(o.customer || '') + '<br><small style="color:#666;">' + escapeHtml(o.address || '') + '</small></span><span style="text-align:right;">' + driverLabel + '</span></div>';
+    }).join('');
+    return '<div style="background:white; border-left:5px solid ' + escapeHtml(g.zone_color) + '; padding:1rem; border-radius:var(--raggio); box-shadow:var(--ombra); margin-bottom:1rem;">' +
+      '<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.6rem; flex-wrap:wrap; gap:0.5rem;">' +
+        '<div><strong style="font-size:1.05rem;">' + escapeHtml(g.zone_name) + '</strong> · ⏰ ' + escapeHtml(g.slot) + ' <span style="background:#e3f2fd; color:#1565c0; padding:0.15rem 0.5rem; border-radius:10px; font-size:0.75rem; font-weight:700; margin-left:0.3rem;">' + g.count + ' ordini</span></div>' +
+      '</div>' +
+      '<div style="margin-bottom:0.7rem;">' + ordersHtml + '</div>' +
+      (g.unassigned > 0 ?
+        '<div style="display:flex; gap:0.4rem; align-items:center;"><select id="group-driver-' + i + '" style="flex:1; padding:0.5rem; border:1px solid #ccc; border-radius:4px; font-size:0.9rem;"><option value="">Scegli fattorino...</option>' + driverOpts + '</select><button onclick="assignGroup(' + i + ')" style="background:#2e7d32; padding:0.5rem 1rem; font-size:0.9rem;">Assegna gruppo</button></div>'
+        : '<div style="font-size:0.85rem; color:#2e7d32; font-weight:600;">✅ Tutti assegnati</div>') +
+    '</div>';
+  }).join('');
+  window._currentGroups = groups;
+  renderGroupedMap(groups);
+}
+
+async function assignGroup(idx) {
+  const g = window._currentGroups[idx];
+  if (!g) return;
+  const sel = document.getElementById('group-driver-' + idx);
+  const driverId = parseInt(sel.value, 10);
+  if (!driverId) { alert('Scegli un fattorino.'); return; }
+  const unassigned = g.orders.filter(o => !o.driver_id);
+  if (!confirm('Assegnare ' + unassigned.length + ' ordini al fattorino selezionato?')) return;
+  try {
+    for (const o of unassigned) {
+      await API.patch('/api/orders/' + o.id + '/driver', { driver_id: driverId });
+    }
+    showMessage('✅ ' + unassigned.length + ' ordini assegnati.', 'success');
+    await loadGrouped();
+  } catch (err) { showMessage('❌ ' + err.message, 'error'); }
+}
+
+function renderGroupedMap(groups) {
+  const wrap = document.getElementById('grouped-map-wrap');
+  const allOrders = [];
+  for (const g of groups) {
+    for (const o of g.orders) {
+      if (o.lat != null && o.lng != null) allOrders.push({ ...o, zone_color: g.zone_color });
+    }
+  }
+  if (allOrders.length === 0) { wrap.style.display = 'none'; return; }
+  wrap.style.display = 'block';
+  if (groupedMap) { groupedMap.remove(); groupedMap = null; }
+  groupedMap = L.map('grouped-map').setView([37.6167, 14.9833], 13);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(groupedMap);
+  const bounds = [];
+  for (const o of allOrders) {
+    const icon = L.divIcon({
+      className: 'grouped-marker',
+      html: '<div style="background:' + o.zone_color + '; width:28px; height:28px; border-radius:50%; border:3px solid white; box-shadow:0 2px 6px rgba(0,0,0,0.4); display:flex; align-items:center; justify-content:center; color:white; font-weight:700; font-size:0.7rem;">' + o.id + '</div>',
+      iconSize: [28, 28], iconAnchor: [14, 14]
+    });
+    L.marker([o.lat, o.lng], { icon: icon }).addTo(groupedMap).bindPopup('<strong>Ordine #' + o.id + '</strong><br>' + escapeHtml(o.customer || '') + '<br><small>' + escapeHtml(o.address || '') + '</small>');
+    bounds.push([o.lat, o.lng]);
+  }
+  if (bounds.length > 0) groupedMap.fitBounds(bounds, { padding: [30, 30], maxZoom: 15 });
+}

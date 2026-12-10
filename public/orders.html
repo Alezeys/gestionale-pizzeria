@@ -33,6 +33,7 @@
     .order-total { font-size: 1.2rem; font-weight: 700; color: var(--colore-principale); margin-bottom: 0.8rem; }
     .driver-select { width: 100%; padding: 0.6rem; border: 1px solid var(--colore-bordo); border-radius: var(--raggio); font-size: 0.9rem; background: white; }
   </style>
+  <link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
   <link rel="manifest" href="/manifest.json">
   <meta name="theme-color" content="#e65100">
   <link rel="icon" type="image/svg+xml" href="/icons/icon.svg">
@@ -46,6 +47,11 @@
   </header>
   <main>
     <div id="message-box"></div>
+    <div style="display:flex; gap:0.5rem; margin-bottom:1rem;">
+      <button type="button" id="tab-single" onclick="setView('single')" style="flex:1; padding:0.7rem; background:#1976d2;">📋 Singoli</button>
+      <button type="button" id="tab-grouped" onclick="setView('grouped')" style="flex:1; padding:0.7rem; background:#999;">📦 Raggruppate</button>
+    </div>
+    <div id="single-view">
     <div class="filter-bar">
       <label for="filter-status" style="font-weight:600;">Filtra:</label>
       <select id="filter-status">
@@ -61,8 +67,17 @@
       <button type="button" onclick="exportOrdersCSV()" style="background:#2e7d32; padding:0.5rem 1rem; font-size:0.9rem; margin-left:auto;">📥 Esporta CSV</button>
     </div>
     <div id="orders-list"><p style="text-align:center; color:#666;">Caricamento...</p></div>
+    </div>
+    <div id="grouped-view" style="display:none;">
+      <div id="grouped-map-wrap" style="display:none; margin-bottom:1rem;">
+        <div id="grouped-map" style="height:320px; border-radius:var(--raggio); box-shadow:var(--ombra);"></div>
+        <div style="font-size:0.75rem; color:#666; text-align:center; margin-top:0.3rem;">Pin degli ordini di oggi con coordinate</div>
+      </div>
+      <div id="grouped-list"><p style="text-align:center; color:#666;">Caricamento...</p></div>
+    </div>
   </main>
   <script src="/js/common.js"></script>
+  <script src="/vendor/leaflet/leaflet.js"></script>
   <script src="/js/orders.js"></script>
   <script src="/js/pwa-register.js" defer></script>
 </body>
