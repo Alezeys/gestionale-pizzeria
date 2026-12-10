@@ -58,6 +58,20 @@
           <label for="ing-yield">Resa % <small style="color:#666; font-weight:400;">(100 = nessuno scarto, 85 = butti il 15%)</small></label>
           <input type="number" id="ing-yield" min="1" max="100" value="100" placeholder="100">
         </div>
+        <div class="form-group">
+          <label for="ing-prep-time">Tempo preparazione (min) <small style="color:#666; font-weight:400;">(quanto ci vuole a prepararlo prima dell'uso)</small></label>
+          <input type="number" id="ing-prep-time" min="1" max="9999" value="1" placeholder="es. 5">
+        </div>
+        <div class="form-group">
+          <label for="ing-complexity">Complessità (1-5) <small style="color:#666; font-weight:400;">(1 = apri busta, 5 = lavorazione lunga)</small></label>
+          <select id="ing-complexity" style="width:100%; padding:0.55rem; border:1px solid var(--colore-bordo); border-radius:var(--raggio); font-size:1rem;">
+            <option value="1">1 - Molto semplice</option>
+            <option value="2">2 - Semplice</option>
+            <option value="3">3 - Media</option>
+            <option value="4">4 - Impegnativa</option>
+            <option value="5">5 - Molto impegnativa</option>
+          </select>
+        </div>
         <button type="submit" id="submit-btn">Aggiungi ingrediente</button>
         <button type="button" id="cancel-btn" style="display:none; background:#999;">Annulla modifica</button>
       </form>
