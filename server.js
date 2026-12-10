@@ -377,6 +377,60 @@ app.delete('/api/errors', requireRole(['admin']), (req, res) => {
   res.json({ deleted: r.changes });
 });
 
+// ==== NEARBY / CLUSTERING ====
+// Dato una zona e una data, raggruppa ordini di consegna per slot (HH:MM)
+app.get('/api/orders/nearby', requireRole(['admin','cassa']), (req, res) => {
+  try {
+    const date = req.query.date || new Date().toISOString().slice(0,10);
+    const zoneId = req.query.zone_id ? parseInt(req.query.zone_id, 10) : null;
+    const exclude = req.query.exclude ? parseInt(req.query.exclude, 10) : null;
+    if (!zoneId) return res.status(400).json({ error: 'zone_id obbligatorio.' });
+    let sql = `SELECT o.id, o.order_type, o.status, o.scheduled_for, o.delivery_address, o.delivery_lat, o.delivery_lng, o.zone_id, o.driver_id, c.name AS customer_name, d.name AS driver_name FROM orders o LEFT JOIN customers c ON c.id = o.customer_id LEFT JOIN drivers d ON d.id = o.driver_id WHERE o.restaurant_id = 1 AND o.order_type = 'consegna' AND o.status != 'annullato' AND substr(o.scheduled_for, 1, 10) = ? AND o.zone_id = ?`;
+    const params = [date, zoneId];
+    if (exclude) { sql += ' AND o.id != ?'; params.push(exclude); }
+    sql += ' ORDER BY o.scheduled_for ASC';
+    const rows = db.prepare(sql).all(...params);
+    const bySlot = {};
+    for (const r of rows) {
+      const slotTime = (r.scheduled_for || '').substr(11, 5);
+      if (!slotTime) continue;
+      if (!bySlot[slotTime]) bySlot[slotTime] = [];
+      bySlot[slotTime].push({ id: r.id, customer: r.customer_name || '(nessun cliente)', address: r.delivery_address, lat: r.delivery_lat, lng: r.delivery_lng, status: r.status, driver_name: r.driver_name });
+    }
+    let suggestedSlot = null, suggestedCount = 0;
+    for (const [t, arr] of Object.entries(bySlot)) {
+      if (arr.length > suggestedCount) { suggestedCount = arr.length; suggestedSlot = t; }
+    }
+    res.json({
+      date, zone_id: zoneId, total_orders: rows.length,
+      by_slot: Object.entries(bySlot).map(([t, arr]) => ({ slot: t, count: arr.length, orders: arr })),
+      suggested_slot: suggestedSlot,
+      suggested_count: suggestedCount
+    });
+  } catch (err) { logError('GET /api/orders/nearby', err, req.query); res.status(500).json({ error: 'Errore.' }); }
+});
+
+// Raggruppamento per assegnazione fattorini: tutti gli ordini consegna "pronti" o "in_consegna" di oggi,
+// raggruppati per (zone_id, slot). Suggerisce quanti fattorini servono.
+app.get('/api/orders/groupable', requireRole(['admin','cassa']), (req, res) => {
+  try {
+    const date = req.query.date || new Date().toISOString().slice(0, 10);
+    const rows = db.prepare(`SELECT o.id, o.status, o.scheduled_for, o.zone_id, o.delivery_address, o.delivery_lat, o.delivery_lng, o.driver_id, z.name AS zone_name, z.color AS zone_color, c.name AS customer_name, d.name AS driver_name FROM orders o LEFT JOIN zones z ON z.id = o.zone_id LEFT JOIN customers c ON c.id = o.customer_id LEFT JOIN drivers d ON d.id = o.driver_id WHERE o.restaurant_id = 1 AND o.order_type = 'consegna' AND o.status IN ('pronto','in_consegna') AND substr(o.scheduled_for, 1, 10) = ? ORDER BY o.scheduled_for ASC`).all(date);
+    // Raggruppo per (zona, slot)
+    const groups = {};
+    for (const r of rows) {
+      const slot = (r.scheduled_for || '').substr(11, 5);
+      const zid = r.zone_id || 0;
+      const key = zid + '|' + slot;
+      if (!groups[key]) groups[key] = { zone_id: zid, zone_name: r.zone_name || 'Senza zona', zone_color: r.zone_color || '#999', slot: slot, orders: [] };
+      groups[key].orders.push({ id: r.id, customer: r.customer_name, address: r.delivery_address, status: r.status, lat: r.delivery_lat, lng: r.delivery_lng, driver_id: r.driver_id, driver_name: r.driver_name });
+    }
+    const list = Object.values(groups).map(g => ({ ...g, count: g.orders.length, unassigned: g.orders.filter(o => !o.driver_id).length }));
+    list.sort((a, b) => a.slot.localeCompare(b.slot));
+    res.json({ date, groups: list });
+  } catch (err) { logError('GET /api/orders/groupable', err, req.query); res.status(500).json({ error: 'Errore.' }); }
+});
+
 // ==== ZONE ====
 app.get('/api/zones', requireRole(['admin','cassa']), (req, res) => {
   const rows = db.prepare(`SELECT z.*, (SELECT COUNT(*) FROM customers WHERE zone_id = z.id) AS customer_count, (SELECT COUNT(*) FROM orders WHERE zone_id = z.id AND status != 'annullato' AND date(created_at) >= date('now','-30 day')) AS order_count_30d FROM zones z WHERE z.restaurant_id = 1 ORDER BY z.name`).all();
