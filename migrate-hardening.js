@@ -1,6 +1,7 @@
 const path = require('path');
 const Database = require('better-sqlite3');
-const db = new Database(path.join(__dirname, 'pizzeria.db'));
+const DB_FILE = process.env.DB_PATH ? path.resolve(process.env.DB_PATH) : path.join(__dirname, 'pizzeria.db');
+const db = new Database(DB_FILE);
 db.pragma('foreign_keys = ON');
 
 // Tabella per idempotency webhook WhatsApp (message_id unique)
