@@ -31,6 +31,15 @@ const uploadPdf = (req, res, next) => {
   });
 };
 
+function logError(source, err, context) {
+  try {
+    const msg = (err && err.message) || String(err);
+    const stack = (err && err.stack) || null;
+    const ctx = context ? (typeof context === 'string' ? context : JSON.stringify(context)) : null;
+    db.prepare(`INSERT INTO app_errors (restaurant_id, level, source, message, stack, context) VALUES (1, 'error', ?, ?, ?, ?)`).run(source || 'unknown', msg.slice(0, 2000), stack ? stack.slice(0, 5000) : null, ctx ? ctx.slice(0, 2000) : null);
+  } catch (_) { /* silenzioso */ }
+}
+
 function qtyToBase(quantity, invoiceUnit, ingredientUnit) {
   if (invoiceUnit === ingredientUnit) return quantity;
   if (ingredientUnit === 'g' && invoiceUnit === 'kg') return quantity * 1000;
@@ -356,6 +365,18 @@ app.delete('/api/invoices/:id', requireRole(['admin']), (req, res) => {
   }
 });
 
+// ==== ERROR LOG (self-hosted) ====
+app.get('/api/errors', requireRole(['admin']), (req, res) => {
+  const limit = Math.min(parseInt(req.query.limit, 10) || 100, 500);
+  const rows = db.prepare(`SELECT * FROM app_errors WHERE restaurant_id = 1 ORDER BY created_at DESC LIMIT ?`).all(limit);
+  res.json(rows);
+});
+app.delete('/api/errors', requireRole(['admin']), (req, res) => {
+  const days = parseInt(req.query.days, 10) || 30;
+  const r = db.prepare(`DELETE FROM app_errors WHERE restaurant_id = 1 AND created_at < datetime('now', '-' || ? || ' days')`).run(days);
+  res.json({ deleted: r.changes });
+});
+
 app.get('/api/settings', (req, res) => { const rows = db.prepare(`SELECT key, value FROM settings WHERE restaurant_id = 1`).all(); const settings = {}; for (const r of rows) settings[r.key] = r.value; res.json(settings); });
 app.put('/api/settings', requireRole(['admin']), (req, res) => { const upsert = db.prepare(`INSERT INTO settings (restaurant_id, key, value) VALUES (1, ?, ?) ON CONFLICT (restaurant_id, key) DO UPDATE SET value = excluded.value`); const applyAll = db.transaction((entries) => { for (const [k, v] of entries) upsert.run(k, String(v)); }); applyAll(Object.entries(req.body)); res.json({ success: true }); });
 
@@ -537,7 +558,7 @@ app.post('/api/orders', requireRole(['admin', 'cassa']), (req, res) => {
       return info.lastInsertRowid;
     })();
     res.status(201).json(getOrderDetails(orderId));
-  } catch (err) { console.error(err); res.status(500).json({ error: 'Errore ordine.' }); }
+  } catch (err) { logError('POST /api/orders', err, req.body); res.status(500).json({ error: 'Errore ordine.' }); }
 });
 
 app.get('/api/orders', (req, res) => { const status = req.query.status || null; const limit = Math.min(parseInt(req.query.limit, 10) || 50, 200); const ordini = db.prepare(`SELECT o.*, c.name AS customer_name, d.name AS driver_name FROM orders o LEFT JOIN customers c ON c.id = o.customer_id LEFT JOIN drivers d ON d.id = o.driver_id WHERE o.restaurant_id = 1 AND (? IS NULL OR o.status = ?) ORDER BY o.created_at DESC LIMIT ?`).all(status, status, limit); for (const o of ordini) o.items = db.prepare(`SELECT oi.*, mi.name AS menu_item_name FROM order_items oi JOIN menu_items mi ON mi.id = oi.menu_item_id WHERE oi.order_id = ?`).all(o.id); res.json(ordini); });
@@ -1049,5 +1070,12 @@ app.get('/api/reports/sales-tz', requireRole(['admin']), (req, res) => {
   res.json({ date, offset_hours: offsetHours, order_count: orders.length, total_revenue_cents, orders });
 });
 
+
+// Error handler globale: logga ogni errore non gestito
+app.use((err, req, res, next) => {
+  logError('express', err, { method: req.method, url: req.url, body: req.body });
+  if (res.headersSent) return next(err);
+  res.status(500).json({ error: 'Errore interno.' });
+});
 
 app.listen(PORT, () => console.log(`\n🍕 Server in ascolto su http://localhost:${PORT}\n`));
