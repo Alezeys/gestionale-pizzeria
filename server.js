@@ -3,6 +3,43 @@ const cors    = require('cors');
 const path    = require('path');
 const session = require('express-session');
 const multer = require('multer');
+const webpush = require('web-push');
+
+function getVapidKeys() {
+  const pub = db.prepare("SELECT value FROM settings WHERE restaurant_id = 1 AND key = 'vapid_public'").get();
+  const priv = db.prepare("SELECT value FROM settings WHERE restaurant_id = 1 AND key = 'vapid_private'").get();
+  if (pub && priv) return { publicKey: pub.value, privateKey: priv.value };
+  const keys = webpush.generateVAPIDKeys();
+  const upsert = db.prepare("INSERT INTO settings (restaurant_id, key, value) VALUES (1, ?, ?) ON CONFLICT (restaurant_id, key) DO UPDATE SET value = excluded.value");
+  upsert.run('vapid_public', keys.publicKey);
+  upsert.run('vapid_private', keys.privateKey);
+  console.log('[push] VAPID keys generate e salvate in settings');
+  return keys;
+}
+
+async function sendPushToRole(role, payload) {
+  try {
+    const subs = db.prepare('SELECT * FROM push_subscriptions WHERE restaurant_id = 1 AND role = ?').all(role);
+    if (subs.length === 0) return;
+    const keys = getVapidKeys();
+    webpush.setVapidDetails('mailto:pizzaplanet@example.com', keys.publicKey, keys.privateKey);
+    for (const s of subs) {
+      const sub = { endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } };
+      try {
+        await webpush.sendNotification(sub, JSON.stringify(payload), { TTL: 3600 });
+      } catch (e) {
+        if (e.statusCode === 404 || e.statusCode === 410) {
+          db.prepare('DELETE FROM push_subscriptions WHERE id = ?').run(s.id);
+          console.log('[push] rimossa subscrizione scaduta id=' + s.id);
+        } else {
+          console.error('[push] errore invio a id=' + s.id + ':', e.statusCode || e.message);
+        }
+      }
+    }
+  } catch (e) { console.error('[push] sendPushToRole errore:', e.message); }
+}
+
+
 const fs = require('fs');
 const INVOICES_DIR = process.env.DB_PATH
   ? path.join(path.dirname(path.resolve(process.env.DB_PATH)), 'invoices')
@@ -551,6 +588,47 @@ app.patch('/api/customers/:id/location', requireRole(['admin','cassa']), (req, r
   res.json({ success: true });
 });
 
+// ==== PUSH NOTIFICATIONS ====
+app.get('/api/push/public-key', (req, res) => {
+  try { const keys = getVapidKeys(); res.json({ publicKey: keys.publicKey }); }
+  catch (e) { console.error(e); res.status(500).json({ error: 'Errore generazione chiave.' }); }
+});
+
+app.post('/api/push/subscribe', (req, res) => {
+  try {
+    const sub = req.body.subscription || req.body;
+    if (!sub || !sub.endpoint || !sub.keys || !sub.keys.p256dh || !sub.keys.auth) {
+      return res.status(400).json({ error: 'Subscription non valida.' });
+    }
+    const userId = req.session.userId;
+    const role = req.session.role;
+    const ua = (req.headers['user-agent'] || '').slice(0, 200);
+    const existing = db.prepare('SELECT id FROM push_subscriptions WHERE restaurant_id = 1 AND endpoint = ?').get(sub.endpoint);
+    if (existing) {
+      db.prepare('UPDATE push_subscriptions SET user_id = ?, role = ?, p256dh = ?, auth = ?, user_agent = ? WHERE id = ?').run(userId, role, sub.keys.p256dh, sub.keys.auth, ua, existing.id);
+      return res.json({ success: true, updated: true });
+    }
+    db.prepare('INSERT INTO push_subscriptions (restaurant_id, user_id, role, endpoint, p256dh, auth, user_agent) VALUES (1, ?, ?, ?, ?, ?, ?)').run(userId, role, sub.endpoint, sub.keys.p256dh, sub.keys.auth, ua);
+    res.status(201).json({ success: true, created: true });
+  } catch (e) { console.error(e); res.status(500).json({ error: 'Errore sottoscrizione.' }); }
+});
+
+app.post('/api/push/unsubscribe', (req, res) => {
+  try {
+    const endpoint = (req.body && req.body.endpoint) || '';
+    if (!endpoint) return res.status(400).json({ error: 'endpoint obbligatorio.' });
+    db.prepare('DELETE FROM push_subscriptions WHERE restaurant_id = 1 AND endpoint = ?').run(endpoint);
+    res.json({ success: true });
+  } catch (e) { res.status(500).json({ error: 'Errore.' }); }
+});
+
+app.post('/api/push/test', requireRole(['admin','cucina']), async (req, res) => {
+  try {
+    await sendPushToRole(req.session.role, { title: '🍕 Test notifiche', body: 'Se vedi questo messaggio, le notifiche funzionano!', url: '/kitchen.html', tag: 'test-' + Date.now() });
+    res.json({ success: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 app.get('/api/settings', (req, res) => { const rows = db.prepare(`SELECT key, value FROM settings WHERE restaurant_id = 1`).all(); const settings = {}; for (const r of rows) settings[r.key] = r.value; res.json(settings); });
 app.put('/api/settings', requireRole(['admin']), (req, res) => { const upsert = db.prepare(`INSERT INTO settings (restaurant_id, key, value) VALUES (1, ?, ?) ON CONFLICT (restaurant_id, key) DO UPDATE SET value = excluded.value`); const applyAll = db.transaction((entries) => { for (const [k, v] of entries) upsert.run(k, String(v)); }); applyAll(Object.entries(req.body)); res.json({ success: true }); });
 
@@ -738,6 +816,10 @@ app.post('/api/orders', requireRole(['admin', 'cassa']), (req, res) => {
       return info.lastInsertRowid;
     })();
     res.status(201).json(getOrderDetails(orderId));
+    // Push asincrono a cucina e admin (non blocca la risposta)
+    const pushPayload = { title: '🍕 Nuovo ordine #' + orderId, body: (req.session.name || 'Cassa') + ' - ' + (order_type === 'consegna' ? '🛵 Consegna' : order_type === 'asporto' ? '🏃 Asporto' : '🍽️ Tavolo') + ' · ' + items.length + ' articoli', url: '/kitchen.html', tag: 'order-' + orderId };
+    sendPushToRole('cucina', pushPayload).catch(() => {});
+    sendPushToRole('admin', pushPayload).catch(() => {});
   } catch (err) { logError('POST /api/orders', err, req.body); res.status(500).json({ error: 'Errore ordine.' }); }
 });
 

@@ -194,3 +194,71 @@ async function setPrepStatus(id, status) {
     await loadPrepTasks();
   } catch (err) { showMessage('❌ ' + err.message, 'error'); }
 }
+
+// ==== PUSH NOTIFICATIONS ====
+async function togglePushNotifications() {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+    alert('Il browser non supporta le notifiche push. Usa Chrome/Edge/Firefox aggiornato.');
+    return;
+  }
+  const perm = Notification.permission;
+  if (perm === 'denied') {
+    alert('Notifiche bloccate dal browser. Apri le impostazioni del sito e riabilita le notifiche.');
+    return;
+  }
+  if (perm !== 'granted') {
+    const p = await Notification.requestPermission();
+    if (p !== 'granted') { alert('Permesso negato. La cucina non ricevera notifiche.'); return; }
+  }
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const existing = await reg.pushManager.getSubscription();
+    if (existing) {
+      await API.post('/api/push/unsubscribe', { endpoint: existing.endpoint });
+      await existing.unsubscribe();
+      showMessage('🔕 Notifiche disattivate.', 'success');
+      updatePushBtn(false);
+      return;
+    }
+    const keyResp = await API.get('/api/push/public-key');
+    const sub = await reg.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: urlBase64ToUint8Array(keyResp.publicKey)
+    });
+    const json = sub.toJSON();
+    await API.post('/api/push/subscribe', { subscription: json });
+    showMessage('🔔 Notifiche attive su questo dispositivo.', 'success');
+    updatePushBtn(true);
+  } catch (err) {
+    console.error('[push] subscribe err', err);
+    alert('Errore attivazione: ' + err.message);
+  }
+}
+
+function updatePushBtn(active) {
+  const btn = document.getElementById('push-toggle-btn');
+  if (!btn) return;
+  btn.textContent = active ? '🔕 Disattiva notifiche' : '🔔 Attiva notifiche';
+  btn.style.background = active ? 'rgba(46,125,50,0.4)' : 'rgba(255,255,255,0.2)';
+}
+
+function urlBase64ToUint8Array(base64String) {
+  const padding = '='.repeat((4 - base64String.length % 4) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const raw = atob(base64);
+  const arr = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; ++i) arr[i] = raw.charCodeAt(i);
+  return arr;
+}
+
+async function checkPushStatus() {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    updatePushBtn(!!sub);
+  } catch (e) {}
+}
+
+// All'avvio: verifica se gia iscritto
+setTimeout(checkPushStatus, 1000);
