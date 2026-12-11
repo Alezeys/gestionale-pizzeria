@@ -27,6 +27,73 @@ async function initNewOrder() {
   document.getElementById('nc-name').addEventListener('input', liveSearchNewCustomer);
   document.getElementById('nc-phone').addEventListener('input', liveSearchNewCustomer);
   document.getElementById('create-order-btn').addEventListener('click', createOrder);
+  // Ripeti ordine se URL contiene ?repeat=ID
+  const params = new URLSearchParams(window.location.search);
+  const repeatId = params.get('repeat');
+  if (repeatId) {
+    try { await applyRepeatOrder(parseInt(repeatId, 10)); }
+    catch (err) { showMessage('❌ Impossibile caricare l\'ordine: ' + err.message, 'error'); }
+  }
+}
+
+async function applyRepeatOrder(orderId) {
+  const order = await API.get('/api/orders/' + orderId);
+  if (!order) throw new Error('Ordine non trovato');
+  // Mostra banner
+  const banner = document.getElementById('repeat-banner');
+  if (banner) {
+    banner.innerHTML = '<strong>🔁 Stai ripetendo l\'ordine #' + order.id + '</strong><div style="font-size:0.9rem; margin-top:0.3rem;">Cliente, tipo e piatti sono già stati caricati. <strong>Seleziona un nuovo orario</strong> per completare.</div>';
+    banner.style.display = 'block';
+  }
+  // Tipo ordine
+  if (order.order_type) {
+    orderType = order.order_type;
+    const radio = document.querySelector('input[name="order-type"][value="' + order.order_type + '"]');
+    if (radio) { radio.checked = true; }
+    updateOrderTypeUI();
+  }
+  // Cliente
+  if (order.customer_id) {
+    const cust = customers.find(c => String(c.id) === String(order.customer_id));
+    if (cust) selectCustomer(cust);
+    else document.getElementById('customer-select').value = String(order.customer_id);
+  }
+  // Indirizzo
+  if (order.delivery_address) {
+    const addrEl = document.getElementById('delivery-address');
+    if (addrEl) addrEl.value = order.delivery_address;
+  }
+  // Note
+  if (order.notes) {
+    const notesEl = document.getElementById('order-notes');
+    if (notesEl) notesEl.value = order.notes;
+  }
+  // Piatti
+  cart = [];
+  for (const it of (order.items || [])) {
+    const menuItem = menuItems.find(m => m.id === it.menu_item_id);
+    if (!menuItem) continue;
+    const secondMenuItem = it.second_menu_item_id ? menuItems.find(m => m.id === it.second_menu_item_id) : null;
+    let sizePrice = menuItem.price_cents;
+    if (menuItem.sizes && it.size) {
+      const sz = menuItem.sizes.find(s => s.size === it.size);
+      if (sz) sizePrice = sz.price_cents;
+    }
+    cart.push({
+      cartId: 'c_' + Date.now() + Math.random().toString(36).substr(2, 5),
+      menuItem,
+      secondMenuItem: secondMenuItem || null,
+      size: it.size || 'normale',
+      sizePrice,
+      quantity: it.quantity || 1,
+      modifiers: (it.modifiers || []).map(m => ({ ingredient_id: m.ingredient_id, action: m.action, price_adjustment_cents: m.price_adjustment_cents, half: m.half || 'whole' })),
+      notes: it.notes || ''
+    });
+  }
+  renderCart();
+  // Scroll all'avviso slot
+  const slotSection = document.getElementById('slot-grid');
+  if (slotSection) slotSection.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
 async function loadTimeSlots() {

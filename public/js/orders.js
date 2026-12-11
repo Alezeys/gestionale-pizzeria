@@ -77,7 +77,8 @@ function renderOrderCard(order) {
       </div>
       <div class="order-sidebar">
         ${driverHtml}
-        ${canCancel ? `<button onclick="cancelOrder(${order.id})" style="margin-top:0.8rem; width:100%; background:#c62828; padding:0.5rem; font-size:0.85rem;">🗑️ Annulla ordine</button>` : ''}
+        <button onclick="repeatOrder(${order.id})" style="margin-top:0.8rem; width:100%; background:#1976d2; padding:0.5rem; font-size:0.85rem;">🔁 Ripeti ordine</button>
+        ${canCancel ? `<button onclick="cancelOrder(${order.id})" style="margin-top:0.5rem; width:100%; background:#c62828; padding:0.5rem; font-size:0.85rem;">🗑️ Annulla ordine</button>` : ''}
       </div>
     </div>
   </div>`;
@@ -187,4 +188,9 @@ function renderGroupedMap(groups) {
     bounds.push([o.lat, o.lng]);
   }
   if (bounds.length > 0) groupedMap.fitBounds(bounds, { padding: [30, 30], maxZoom: 15 });
+}
+
+// ==== RIPETI ORDINE ====
+function repeatOrder(orderId) {
+  window.location.href = '/new-order.html?repeat=' + orderId;
 }
