@@ -4,6 +4,7 @@ const path    = require('path');
 const session = require('express-session');
 const multer = require('multer');
 const webpush = require('web-push');
+const QRCode = require('qrcode');
 
 function getVapidKeys() {
   const pub = db.prepare("SELECT value FROM settings WHERE restaurant_id = 1 AND key = 'vapid_public'").get();
@@ -143,6 +144,38 @@ function requireRole(roles) {
     next();
   };
 }
+
+// ==== PUBLIC MENU (no auth) ====
+app.get('/api/public/menu', (req, res) => {
+  try {
+    const restaurant = db.prepare("SELECT key, value FROM settings WHERE restaurant_id = 1 AND key IN ('nome_pizzeria','telefono_pizzeria','indirizzo_pizzeria','messaggio_pie_pagina','valuta')").all();
+    const rmap = {}; for (const r of restaurant) rmap[r.key] = r.value;
+    const items = db.prepare(`SELECT m.id, m.name, m.description, m.price_cents, m.allergens, c.name AS category_name, c.sort_order AS category_sort FROM menu_items m LEFT JOIN categories c ON c.id = m.category_id WHERE m.restaurant_id = 1 AND m.is_archived = 0 AND m.is_available = 1 ORDER BY c.sort_order ASC, m.name ASC`).all();
+    const getSizes = db.prepare(`SELECT size, price_cents FROM menu_item_sizes WHERE menu_item_id = ? AND is_available = 1 ORDER BY CASE size WHEN 'baby' THEN 1 WHEN 'normale' THEN 2 WHEN 'maxi' THEN 3 WHEN 'teglia' THEN 4 END`);
+    for (const it of items) it.sizes = getSizes.all(it.id);
+    // Raggruppa per categoria
+    const cats = {};
+    for (const it of items) {
+      const catName = it.category_name || 'Altro';
+      if (!cats[catName]) cats[catName] = [];
+      cats[catName].push(it);
+    }
+    res.json({
+      restaurant: rmap,
+      categories: Object.entries(cats).map(([name, items]) => ({ name, items }))
+    });
+  } catch (err) { console.error(err); res.status(500).json({ error: 'Errore.' }); }
+});
+
+app.get('/api/qr.svg', async (req, res) => {
+  try {
+    const text = req.query.text || '';
+    const size = Math.min(1000, Math.max(100, parseInt(req.query.size, 10) || 300));
+    if (!text) return res.status(400).json({ error: 'text obbligatorio.' });
+    const svg = await QRCode.toString(text, { type: 'svg', width: size, margin: 2, color: { dark: '#000000', light: '#ffffff' } });
+    res.type('image/svg+xml').send(svg);
+  } catch (err) { console.error(err); res.status(500).json({ error: 'Errore generazione QR.' }); }
+});
 
 app.use('/api', requireAuth);
 

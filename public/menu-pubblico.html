@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Menu</title>
+  <link rel="stylesheet" href="/css/style.css">
+  <style>
+    body { background: #fafafa; }
+    header { text-align: center; padding: 2rem 1rem 1rem 1rem; background: white; box-shadow: var(--ombra); margin-bottom: 1rem; }
+    header h1 { margin: 0 0 0.3rem 0; font-size: 1.8rem; color: var(--colore-principale); }
+    header .info { color: #666; font-size: 0.9rem; line-height: 1.6; }
+    .cat-section { background: white; border-radius: var(--raggio); padding: 1.2rem; margin-bottom: 1rem; box-shadow: var(--ombra); }
+    .cat-section h2 { margin: 0 0 1rem 0; color: var(--colore-principale); font-size: 1.2rem; border-bottom: 2px solid var(--colore-bordo); padding-bottom: 0.5rem; }
+    .dish { padding: 0.9rem 0; border-bottom: 1px solid #eee; }
+    .dish:last-child { border-bottom: none; }
+    .dish-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; margin-bottom: 0.3rem; }
+    .dish-name { font-weight: 700; font-size: 1rem; flex: 1; }
+    .dish-price { font-weight: 700; color: var(--colore-principale); white-space: nowrap; font-size: 1rem; }
+    .dish-desc { font-size: 0.85rem; color: #666; margin: 0.2rem 0; }
+    .dish-allerg { font-size: 0.75rem; color: #d32f2f; margin-top: 0.3rem; }
+    .dish-sizes { display: flex; gap: 0.4rem; flex-wrap: wrap; margin-top: 0.4rem; }
+    .size-chip { background: #f0f0f0; padding: 0.2rem 0.5rem; border-radius: 12px; font-size: 0.75rem; color: #333; }
+    footer { text-align: center; padding: 2rem 1rem; color: #666; font-size: 0.8rem; }
+  </style>
+  <meta name="theme-color" content="#e65100">
+</head>
+<body>
+  <header id="pub-header"><h1>Caricamento...</h1></header>
+  <main id="pub-menu" style="max-width: 720px; margin: 0 auto; padding: 0 1rem 2rem 1rem;"><p style="text-align:center; color:#666;">Caricamento...</p></main>
+  <footer id="pub-footer"></footer>
+  <script>
+    async function loadPublicMenu() {
+      try {
+        const data = await fetch('/api/public/menu').then(r => r.json());
+        const r = data.restaurant || {};
+        const h = document.getElementById('pub-header');
+        h.innerHTML = '<h1>' + (r.nome_pizzeria || 'Pizzeria') + '</h1>' +
+          (r.indirizzo_pizzeria ? '<div class="info">📍 ' + r.indirizzo_pizzeria + '</div>' : '') +
+          (r.telefono_pizzeria ? '<div class="info">📞 ' + r.telefono_pizzeria + '</div>' : '');
+        document.title = r.nome_pizzeria || 'Menu';
+        const fmt = (c) => (c / 100).toFixed(2).replace('.', ',') + ' €';
+        const ALL = { glutine: 'Glutine', latte: 'Latte', uova: 'Uova', pesce: 'Pesce', arachidi: 'Arachidi', soia: 'Soia', frutta_guscio: 'Frutta a guscio', sedano: 'Sedano', senape: 'Senape', sesamo: 'Sesamo', solfiti: 'Solfiti', lupini: 'Lupini', molluschi: 'Molluschi', crostacei: 'Crostacei' };
+        const labels = { baby: 'Baby', normale: 'Normale', maxi: 'Maxi', teglia: 'Teglia' };
+        const container = document.getElementById('pub-menu');
+        if (!data.categories || data.categories.length === 0) {
+          container.innerHTML = '<p style="text-align:center; color:#666;">Menu non disponibile.</p>';
+          return;
+        }
+        container.innerHTML = data.categories.map(cat => {
+          const dishesHtml = cat.items.map(it => {
+            const showSizes = (it.sizes || []).length > 1;
+            const allStr = it.allergens ? it.allergens.split(';').map(a => ALL[a.trim()] || a.trim()).join(', ') : '';
+            const pricesHtml = showSizes
+              ? '<div class="dish-sizes">' + it.sizes.map(s => '<span class="size-chip">' + (labels[s.size] || s.size) + ' ' + fmt(s.price_cents) + '</span>').join('') + '</div>'
+              : '<div class="dish-price">' + fmt(it.price_cents) + '</div>';
+            return '<div class="dish">' +
+              '<div class="dish-head"><div class="dish-name">' + escapeHtml(it.name) + '</div>' + (showSizes ? '' : pricesHtml) + '</div>' +
+              (it.description ? '<div class="dish-desc">' + escapeHtml(it.description) + '</div>' : '') +
+              (showSizes ? pricesHtml : '') +
+              (allStr ? '<div class="dish-allerg">⚠️ Allergeni: ' + escapeHtml(allStr) + '</div>' : '') +
+            '</div>';
+          }).join('');
+          return '<div class="cat-section"><h2>' + escapeHtml(cat.name) + '</h2>' + dishesHtml + '</div>';
+        }).join('');
+        document.getElementById('pub-footer').textContent = r.messaggio_pie_pagina || '';
+      } catch (err) {
+        document.getElementById('pub-menu').innerHTML = '<p style="text-align:center; color:#d32f2f;">Errore caricamento menu.</p>';
+      }
+    }
+    function escapeHtml(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+    loadPublicMenu();
+  </script>
+</body>
+</html>

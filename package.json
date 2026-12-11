@@ -31,6 +31,7 @@
     "leaflet": "^1.9.4",
     "multer": "^2.5.0",
     "node-schedule": "^2.1.2",
+    "qrcode": "^1.5.4",
     "web-push": "^4.0.0"
   },
   "engines": {
