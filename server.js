@@ -1256,6 +1256,56 @@ app.post('/api/orders/:id/cancel', requireRole(['admin', 'cassa']), (req, res) =
 });
 
 // Route: report vendite con fuso orario corretto (Italia)
+app.get('/api/reports/ingredients', requireRole(['admin']), (req, res) => {
+  try {
+    const days = Math.min(365, Math.max(1, parseInt(req.query.days, 10) || 30));
+    const since = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
+    const ingRows = db.prepare('SELECT id, name, unit, stock_quantity, low_stock_threshold, cost_per_unit_cents FROM ingredients WHERE restaurant_id = 1 ORDER BY name').all();
+    const speseStmt = db.prepare(`SELECT SUM(ii.imponibile_cents) AS spesa_cents, COUNT(DISTINCT ii.invoice_id) AS num_fatture FROM invoice_items ii JOIN invoices i ON i.id = ii.invoice_id WHERE ii.restaurant_id = 1 AND ii.ingredient_id = ? AND date(i.invoice_date) >= ?`);
+    const consumoFirstStmt = db.prepare(`SELECT COALESCE(SUM(ri.quantity * oi.quantity * CASE WHEN oi.second_menu_item_id IS NOT NULL THEN 0.5 ELSE 1 END), 0) AS consumo FROM order_items oi JOIN orders o ON o.id = oi.order_id JOIN recipe_items ri ON ri.menu_item_id = oi.menu_item_id WHERE o.restaurant_id = 1 AND o.status != 'annullato' AND date(o.created_at) >= ? AND ri.ingredient_id = ?`);
+    const consumoSecondStmt = db.prepare(`SELECT COALESCE(SUM(ri.quantity * oi.quantity * 0.5), 0) AS consumo FROM order_items oi JOIN orders o ON o.id = oi.order_id JOIN recipe_items ri ON ri.menu_item_id = oi.second_menu_item_id WHERE o.restaurant_id = 1 AND o.status != 'annullato' AND date(o.created_at) >= ? AND oi.second_menu_item_id IS NOT NULL AND ri.ingredient_id = ?`);
+    const rows = [];
+    for (const ing of ingRows) {
+      const spese = speseStmt.get(ing.id, since) || { spesa_cents: 0, num_fatture: 0 };
+      const consumoFirst = consumoFirstStmt.get(since, ing.id).consumo;
+      const consumoSecond = consumoSecondStmt.get(since, ing.id).consumo;
+      const consumoTotal = consumoFirst + consumoSecond;
+      const isWeight = (ing.unit === 'g' || ing.unit === 'ml');
+      const valueStockCents = isWeight ? Math.round((ing.stock_quantity / 1000) * ing.cost_per_unit_cents) : Math.round(ing.stock_quantity * ing.cost_per_unit_cents);
+      const consumoValoreCents = isWeight ? Math.round((consumoTotal / 1000) * ing.cost_per_unit_cents) : Math.round(consumoTotal * ing.cost_per_unit_cents);
+      const spesaCents = spese.spesa_cents || 0;
+      let bilancio = 'nessuno', ratio = null;
+      if (spesaCents > 0 && consumoValoreCents > 0) {
+        ratio = spesaCents / consumoValoreCents;
+        if (ratio > 1.3) bilancio = 'accumulo';
+        else if (ratio < 0.7) bilancio = 'esaurimento';
+        else bilancio = 'equilibrato';
+      } else if (spesaCents > 0) bilancio = 'solo_acquisti';
+      else if (consumoValoreCents > 0) bilancio = 'solo_consumo';
+      rows.push({
+        id: ing.id, name: ing.name, unit: ing.unit,
+        stock: ing.stock_quantity, soglia: ing.low_stock_threshold,
+        sotto_scorta: ing.stock_quantity < ing.low_stock_threshold,
+        cost_per_unit_cents: ing.cost_per_unit_cents,
+        value_stock_cents: valueStockCents,
+        spesa_cents: spesaCents, num_fatture: spese.num_fatture || 0,
+        consumo: Math.round(consumoTotal), consumo_valore_cents: consumoValoreCents,
+        bilancio, ratio: ratio !== null ? Math.round(ratio * 100) / 100 : null
+      });
+    }
+    rows.sort((a, b) => { if (a.sotto_scorta !== b.sotto_scorta) return b.sotto_scorta - a.sotto_scorta; return b.spesa_cents - a.spesa_cents; });
+    const totals = {
+      spesa_totale_cents: rows.reduce((s, r) => s + r.spesa_cents, 0),
+      consumo_totale_valore_cents: rows.reduce((s, r) => s + r.consumo_valore_cents, 0),
+      valore_stock_totale_cents: rows.reduce((s, r) => s + r.value_stock_cents, 0),
+      n_sotto_scorta: rows.filter(r => r.sotto_scorta).length,
+      n_accumulo: rows.filter(r => r.bilancio === 'accumulo').length,
+      n_esaurimento: rows.filter(r => r.bilancio === 'esaurimento').length
+    };
+    res.json({ days, since, totals, ingredients: rows });
+  } catch (err) { logError('GET /api/reports/ingredients', err); res.status(500).json({ error: err.message }); }
+});
+
 app.get('/api/reports/expenses', requireRole(['admin']), (req, res) => {
   try {
     const date = req.query.date || new Date().toISOString().split('T')[0];

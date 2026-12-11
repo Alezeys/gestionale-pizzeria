@@ -22,6 +22,7 @@ async function loadReport() {
     if (paymentsData) renderPayments(paymentsData);
     if (marginData) renderMargin(marginData);
     if (expensesData) renderExpenses(expensesData);
+    loadIngredientsAnalysis();
   } catch (err) { console.error(err); alert('Errore nel caricamento.'); }
 }
 
@@ -204,4 +205,55 @@ function renderExpenses(data) {
       return '<div class="list-row"><span><strong>' + escapeHtml(u.supplier_name) + '</strong> · N. ' + escapeHtml(u.invoice_number) + ' <small style="color:#666;">scade ' + dateStr + '</small></span><span><span style="color:' + dayColor + ';font-weight:600;margin-right:0.5rem;">' + dayLabel + '</span><span style="font-weight:600;">' + formatPrice(u.total_cents, valuta) + '</span></span></div>';
     }).join('');
   } else upc.innerHTML = '';
+}
+
+// ==== ANALISI INGREDIENTI ====
+async function loadIngredientsAnalysis() {
+  const days = document.getElementById('ing-days').value || 30;
+  const summaryEl = document.getElementById('ingredients-summary');
+  const listEl = document.getElementById('ingredients-list');
+  if (!summaryEl || !listEl) return;
+  try {
+    const data = await API.get('/api/reports/ingredients?days=' + days);
+    const valuta = settings.valuta || '€';
+    const t = data.totals;
+    summaryEl.innerHTML = '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:0.8rem;margin-bottom:1rem;">' +
+      '<div style="background:#e3f2fd;padding:0.8rem;border-radius:6px;"><div style="font-size:0.75rem;color:#666;text-transform:uppercase;font-weight:700;">Speso</div><div style="font-size:1.3rem;font-weight:700;color:#1565c0;">' + formatPrice(t.spesa_totale_cents, valuta) + '</div></div>' +
+      '<div style="background:#fff3e0;padding:0.8rem;border-radius:6px;"><div style="font-size:0.75rem;color:#666;text-transform:uppercase;font-weight:700;">Consumato (stimato)</div><div style="font-size:1.3rem;font-weight:700;color:#e65100;">' + formatPrice(t.consumo_totale_valore_cents, valuta) + '</div></div>' +
+      '<div style="background:#f3e5f5;padding:0.8rem;border-radius:6px;"><div style="font-size:0.75rem;color:#666;text-transform:uppercase;font-weight:700;">Valore stock</div><div style="font-size:1.3rem;font-weight:700;color:#6a1b9a;">' + formatPrice(t.valore_stock_totale_cents, valuta) + '</div></div>' +
+      '<div style="background:' + (t.n_sotto_scorta > 0 ? '#ffebee' : '#e8f5e9') + ';padding:0.8rem;border-radius:6px;"><div style="font-size:0.75rem;color:#666;text-transform:uppercase;font-weight:700;">Sotto scorta</div><div style="font-size:1.3rem;font-weight:700;color:' + (t.n_sotto_scorta > 0 ? '#c62828' : '#2e7d32') + ';">' + t.n_sotto_scorta + '</div></div>' +
+    '</div>';
+    if (!data.ingredients || data.ingredients.length === 0) { listEl.innerHTML = '<p style="color:#666;">Nessun ingrediente in magazzino.</p>'; return; }
+    const bilancioInfo = {
+      accumulo: { label: '⬆️ Accumulo', color: '#6a1b9a', bg: '#f3e5f5' },
+      esaurimento: { label: '⬇️ Esaurimento', color: '#c62828', bg: '#ffebee' },
+      equilibrato: { label: '✓ Equilibrato', color: '#2e7d32', bg: '#e8f5e9' },
+      solo_acquisti: { label: '📦 Solo acquisti', color: '#1565c0', bg: '#e3f2fd' },
+      solo_consumo: { label: '🔥 Solo consumo', color: '#e65100', bg: '#fff3e0' },
+      nessuno: { label: '— Nessun dato', color: '#999', bg: '#f5f5f5' }
+    };
+    const rows = data.ingredients.map(r => {
+      const b = bilancioInfo[r.bilancio] || bilancioInfo.nessuno;
+      const sottoBadge = r.sotto_scorta ? ' <span style="background:#c62828;color:white;padding:0.1rem 0.4rem;border-radius:4px;font-size:0.65rem;font-weight:700;margin-left:0.3rem;">SOTTO SCORTA</span>' : '';
+      return '<tr style="border-bottom:1px solid #eee;">' +
+        '<td style="padding:0.5rem;font-weight:600;">' + escapeHtml(r.name) + sottoBadge + '</td>' +
+        '<td style="padding:0.5rem;text-align:right;">' + Math.round(r.stock) + ' ' + r.unit + '</td>' +
+        '<td style="padding:0.5rem;text-align:right;">' + formatPrice(r.value_stock_cents, valuta) + '</td>' +
+        '<td style="padding:0.5rem;text-align:right;">' + formatPrice(r.spesa_cents, valuta) + (r.num_fatture > 0 ? ' <small style="color:#666;">(' + r.num_fatture + ' fatt.)</small>' : '') + '</td>' +
+        '<td style="padding:0.5rem;text-align:right;">' + Math.round(r.consumo) + ' ' + r.unit + '<br><small style="color:#666;">' + formatPrice(r.consumo_valore_cents, valuta) + '</small></td>' +
+        '<td style="padding:0.5rem;text-align:center;"><span style="background:' + b.bg + ';color:' + b.color + ';padding:0.2rem 0.5rem;border-radius:10px;font-size:0.75rem;font-weight:600;white-space:nowrap;">' + b.label + '</span>' + (r.ratio !== null ? '<br><small style="color:#666;">ratio ' + r.ratio + '</small>' : '') + '</td>' +
+      '</tr>';
+    }).join('');
+    listEl.innerHTML = '<div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:0.88rem;">' +
+      '<thead><tr style="background:#fafafa;border-bottom:2px solid var(--colore-bordo);">' +
+        '<th style="padding:0.5rem;text-align:left;">Ingrediente</th>' +
+        '<th style="padding:0.5rem;text-align:right;">Stock</th>' +
+        '<th style="padding:0.5rem;text-align:right;">Valore stock</th>' +
+        '<th style="padding:0.5rem;text-align:right;">Spesa periodo</th>' +
+        '<th style="padding:0.5rem;text-align:right;">Consumo periodo</th>' +
+        '<th style="padding:0.5rem;text-align:center;">Bilancio</th>' +
+      '</tr></thead><tbody>' + rows + '</tbody></table></div>';
+  } catch (err) {
+    if (listEl) listEl.innerHTML = '<p style="color:#d32f2f;">❌ ' + escapeHtml(err.message) + '</p>';
+  }
 }

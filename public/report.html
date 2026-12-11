@@ -44,6 +44,19 @@
       <div class="stat-card margin"><div class="stat-label">Margine Lordo</div><div class="stat-value" id="stat-margin">...</div><div id="stat-margin-percent" style="font-size:0.9rem; font-weight:600; color:#2e7d32;"></div></div>
       <div class="stat-card orders"><div class="stat-label">Numero Ordini</div><div class="stat-value" id="stat-orders">...</div></div>
     </div>
+    <div class="report-section">
+      <h2>🧂 Analisi ingredienti</h2>
+      <p style="color:#666;font-size:0.85rem;margin-top:0;">Spesa vs consumo degli ultimi giorni. Ordinati: prima sotto scorta, poi per spesa.</p>
+      <div style="display:flex;gap:0.5rem;margin-bottom:1rem;flex-wrap:wrap;">
+        <select id="ing-days" onchange="loadIngredientsAnalysis()" style="padding:0.5rem;border:1px solid var(--colore-bordo);border-radius:var(--raggio);">
+          <option value="7">Ultimi 7 giorni</option>
+          <option value="30" selected>Ultimi 30 giorni</option>
+          <option value="90">Ultimi 90 giorni</option>
+        </select>
+      </div>
+      <div id="ingredients-summary"></div>
+      <div id="ingredients-list"><p style="color:#666;">Caricamento...</p></div>
+    </div>
     <div class="report-section"><h2>💸 Spese e fatture del mese</h2><div id="expenses-summary"><p style="color:#666;">Caricamento...</p></div><div id="expenses-by-supplier"></div><div id="expenses-upcoming"></div></div>
     <div class="report-section"><h2>💰 Margine per piatto</h2><p style="color:#666;font-size:0.85rem;margin-top:0;">Ordinati dal più redditizio. Utile per decidere il menù.</p><div id="margin-list"><p style="color:#666;">Caricamento...</p></div></div>
     <div class="report-section"><h2>🏆 Piatti più venduti</h2><div id="top-items-list"><p style="color:#666;">Caricamento...</p></div></div>
