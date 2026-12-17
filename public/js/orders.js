@@ -30,10 +30,35 @@ async function loadOrders() {
   try { currentOrders = await API.get(url); renderOrders(); } catch (err) { showMessage('❌ ' + err.message, 'error'); }
 }
 
+let _overflowCache = {}; // { 'YYYY-MM-DD': { 'HH:MM': { occupied, capacity, overflow } } }
+
+async function preloadOverflowForOrders() {
+  const dates = new Set();
+  for (const o of currentOrders) {
+    if (o.scheduled_for && o.status !== 'annullato' && o.status !== 'completato') {
+      dates.add(o.scheduled_for.substring(0, 10));
+    }
+  }
+  for (const d of dates) {
+    if (_overflowCache[d]) continue;
+    try {
+      const data = await API.get('/api/time-slots?date=' + d);
+      _overflowCache[d] = {};
+      for (const s of (data.slots || [])) {
+        _overflowCache[d][s.time] = { occupied: s.occupied, capacity: s.capacity, overflow: s.overflow };
+      }
+    } catch (e) { /* silenzioso */ }
+  }
+}
+
 function renderOrders() {
   const container = document.getElementById('orders-list');
   if (currentOrders.length === 0) { container.innerHTML = '<p style="text-align:center; color:#666; padding:2rem;">Nessun ordine trovato.</p>'; return; }
-  container.innerHTML = currentOrders.map(o => renderOrderCard(o)).join('');
+  preloadOverflowForOrders().then(() => {
+    container.innerHTML = currentOrders.map(o => renderOrderCard(o)).join('');
+  }).catch(() => {
+    container.innerHTML = currentOrders.map(o => renderOrderCard(o)).join('');
+  });
 }
 
 function paymentBadge(order) {
@@ -58,7 +83,15 @@ function renderOrderCard(order) {
       driverHtml = `<div style="margin-top: 0.8rem;"><label style="font-size:0.85rem; font-weight:600; display:block; margin-bottom:0.2rem;">Assegna fattorino:</label><select class="driver-select" onchange="assignDriver(${order.id}, this.value)"><option value="">— Da assegnare —</option>${options}</select></div>`;
     }
   }
-  const schedBadge = order.scheduled_for ? `<span style="background:#1976d2; color:white; padding:0.15rem 0.4rem; border-radius:4px; font-size:0.75rem; font-weight:700; margin-left:0.4rem;">⏰ ${order.scheduled_for.substring(11,16)}</span>` : '';
+  let schedBadge = order.scheduled_for ? `<span style="background:#1976d2; color:white; padding:0.15rem 0.4rem; border-radius:4px; font-size:0.75rem; font-weight:700; margin-left:0.4rem;">⏰ ${order.scheduled_for.substring(11,16)}</span>` : '';
+  if (order.scheduled_for && order.status !== 'annullato' && order.status !== 'completato') {
+    const d = order.scheduled_for.substring(0, 10);
+    const t = order.scheduled_for.substring(11, 16);
+    const ov = _overflowCache[d] && _overflowCache[d][t];
+    if (ov && ov.overflow) {
+      schedBadge += ` <span style="background:#c62828; color:white; padding:0.15rem 0.4rem; border-radius:4px; font-size:0.75rem; font-weight:700; margin-left:0.2rem;">⚠️ OVERFLOW (${ov.occupied}/${ov.capacity})</span>`;
+    }
+  }
   const payBadge = paymentBadge(order);
   const canCancel = order.status !== 'annullato' && order.payment_status !== 'pagato' && order.payment_status !== 'rimborsato';
   return `<div class="order-item ${order.status}">

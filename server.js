@@ -145,6 +145,33 @@ function requireRole(roles) {
   };
 }
 
+// ==== CAPACITY HELPER ====
+function getCapacityForSlot(date, time, globalDefault) {
+  const ov = db.prepare('SELECT capacity FROM slot_capacity_overrides WHERE restaurant_id = 1 AND date = ? AND time = ?').get(date, time);
+  return ov ? ov.capacity : globalDefault;
+}
+
+// ==== CAPACITY OVERRIDES (admin) ====
+app.get('/api/capacity/overrides', requireRole(['admin']), (req, res) => {
+  const date = req.query.date || new Date().toISOString().slice(0, 10);
+  const rows = db.prepare('SELECT * FROM slot_capacity_overrides WHERE restaurant_id = 1 AND date = ? ORDER BY time').all(date);
+  res.json({ date, overrides: rows });
+});
+app.put('/api/capacity/overrides', requireRole(['admin']), (req, res) => {
+  const { date, time, capacity } = req.body;
+  if (!date || !time) return res.status(400).json({ error: 'date e time obbligatori.' });
+  const cap = parseInt(capacity, 10);
+  if (isNaN(cap) || cap < 0) return res.status(400).json({ error: 'capacity non valida.' });
+  db.prepare("INSERT INTO slot_capacity_overrides (restaurant_id, date, time, capacity) VALUES (1, ?, ?, ?) ON CONFLICT(restaurant_id, date, time) DO UPDATE SET capacity = excluded.capacity").run(date, time, cap);
+  res.json({ success: true });
+});
+app.delete('/api/capacity/overrides', requireRole(['admin']), (req, res) => {
+  const { date, time } = req.body;
+  if (!date || !time) return res.status(400).json({ error: 'date e time obbligatori.' });
+  db.prepare('DELETE FROM slot_capacity_overrides WHERE restaurant_id = 1 AND date = ? AND time = ?').run(date, time);
+  res.json({ success: true });
+});
+
 // ==== PUBLIC MENU (no auth) ====
 app.get('/api/public/menu', (req, res) => {
   try {
@@ -684,15 +711,57 @@ app.get('/api/time-slots', (req, res) => {
       const mm = String(m % 60).padStart(2, '0');
       const timeStr = `${hh}:${mm}`;
       const occupied = occupiedMap[timeStr] || 0;
-      const available = Math.max(0, capacity - occupied);
-      const percentFree = capacity > 0 ? (available / capacity) * 100 : 0;
+      const slotCapacity = getCapacityForSlot(date, timeStr, capacity);
+      const available = Math.max(0, slotCapacity - occupied);
+      const overflow = occupied > slotCapacity;
+      const percentFree = slotCapacity > 0 ? (available / slotCapacity) * 100 : 0;
       let color = 'green';
-      if (percentFree <= 10) color = 'red';
+      if (overflow) color = 'red';
+      else if (percentFree <= 10) color = 'red';
       else if (percentFree < 50) color = 'yellow';
-      slots.push({ time: timeStr, occupied, capacity, available, percent_free: Math.round(percentFree), color, scheduled_for: `${date} ${timeStr}` });
+      slots.push({ time: timeStr, occupied, capacity: slotCapacity, available, overflow, percent_free: Math.round(percentFree), color, scheduled_for: `${date} ${timeStr}` });
+    }
+    // Prossimo slot disponibile per ciascuno slot (per suggerimenti lato frontend)
+    for (let i = 0; i < slots.length; i++) {
+      slots[i].suggested_slot = null;
+      if (slots[i].available > 0) continue;
+      for (let j = i + 1; j < slots.length; j++) {
+        if (slots[j].available > 0) { slots[i].suggested_slot = slots[j].time; break; }
+      }
     }
     res.json({ date, capacity, interval, opening_time: openTime, closing_time: closeTime, slots });
   } catch (err) { console.error(err); res.status(500).json({ error: 'Errore slot.' }); }
+});
+
+// ==== CAPACITY STATUS ====
+// Restituisce stato di carico per ogni fascia + suggerimento per un dato numero di pizze
+app.get('/api/capacity/status', requireRole(['admin','cassa']), (req, res) => {
+  try {
+    const date = req.query.date || new Date().toISOString().slice(0, 10);
+    const pizzeNeed = Math.max(0, parseInt(req.query.pizze, 10) || 0);
+    const s = db.prepare(`SELECT key, value FROM settings WHERE restaurant_id = 1`).all();
+    const settings = {}; for (const r of s) settings[r.key] = r.value;
+    const capacity = parseInt(settings.slot_capacity) || 10;
+    const interval = parseInt(settings.slot_interval_minutes) || 15;
+    const openTime = settings.opening_time || '18:00';
+    const closeTime = settings.closing_time || '23:30';
+    const rows = db.prepare(`SELECT substr(o.scheduled_for, 12, 5) AS slot_time, SUM(oi.quantity) AS pizza_count FROM orders o JOIN order_items oi ON oi.order_id = o.id JOIN menu_items mi ON mi.id = oi.menu_item_id LEFT JOIN categories c ON c.id = mi.category_id WHERE o.restaurant_id = 1 AND o.status != 'annullato' AND substr(o.scheduled_for, 1, 10) = ? AND (c.name IS NULL OR LOWER(c.name) LIKE '%pizz%') GROUP BY o.scheduled_for`).all(date);
+    const occupiedMap = {}; for (const r of rows) occupiedMap[r.slot_time] = r.pizza_count;
+    const [oh, om] = openTime.split(':').map(Number); const [ch, cm] = closeTime.split(':').map(Number);
+    const startM = oh * 60 + om; const endM = ch * 60 + cm;
+    const slots = [];
+    for (let m = startM; m < endM; m += interval) {
+      const hh = String(Math.floor(m / 60)).padStart(2, '0');
+      const mm = String(m % 60).padStart(2, '0');
+      const timeStr = `${hh}:${mm}`;
+      const occupied = occupiedMap[timeStr] || 0;
+      const slotCapacity = getCapacityForSlot(date, timeStr, capacity);
+      const available = Math.max(0, slotCapacity - occupied);
+      slots.push({ time: timeStr, occupied, capacity: slotCapacity, available, overflow: occupied > slotCapacity, can_fit_need: pizzeNeed > 0 && available >= pizzeNeed, would_overflow_with_need: pizzeNeed > 0 && occupied + pizzeNeed > slotCapacity });
+    }
+    const firstFit = pizzeNeed > 0 ? slots.find(sl => sl.can_fit_need) : null;
+    res.json({ date, pizze_need: pizzeNeed, slots, suggested_slot: firstFit ? firstFit.time : null });
+  } catch (err) { logError('GET /api/capacity/status', err); res.status(500).json({ error: err.message }); }
 });
 
 app.get('/api/categories', (req, res) => { res.json(db.prepare(`SELECT * FROM categories WHERE restaurant_id = 1 ORDER BY sort_order ASC, name ASC`).all()); });

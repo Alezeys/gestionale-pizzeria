@@ -127,15 +127,25 @@ function renderSlots() {
   if (!selectedSlot) info.innerHTML = '<span style="color:#d32f2f;">⚠️ Seleziona un orario per continuare</span>';
   else {
     const s = timeSlots.find(x => x.time === selectedSlot.time);
-    if (s) info.innerHTML = `Orario selezionato: <strong>${s.time}</strong> · ${s.available} pizze ancora disponibili`;
+    if (s) {
+      let line = 'Orario selezionato: <strong>' + s.time + '</strong> · ' + s.available + ' pizze ancora disponibili su ' + s.capacity;
+      if (s.overflow) line += ' · <span style="color:#d32f2f; font-weight:700;">⚠️ OVERFLOW</span>';
+      info.innerHTML = line;
+    }
   }
 }
 
 function selectSlot(time) {
   const slot = timeSlots.find(x => x.time === time);
   if (!slot) return;
-  if (slot.color === 'red') {
-    const msg = `⚠️ ATTENZIONE\n\nQuesto slot è quasi pieno (${slot.occupied}/${slot.capacity} pizze).\n\nVuoi comunque procedere? Il cassiere può forzare il limite, ma la cucina potrebbe essere in difficoltà.`;
+  const pizzeInCarrello = cart.reduce((s, r) => s + r.quantity, 0);
+  if (slot.overflow) {
+    const sugg = slot.suggested_slot ? '\n\n💡 Suggerito: ' + slot.suggested_slot + ' (fascia successiva con posti)' : '';
+    const msg = '⚠️ ATTENZIONE\n\nQuesto slot è in OVERFLOW (' + slot.occupied + '/' + slot.capacity + ' pizze, oltre la capacità).\n' + sugg + '\n\nVuoi comunque procedere?';
+    if (!confirm(msg)) return;
+  } else if (pizzeInCarrello > 0 && pizzeInCarrello > slot.available) {
+    const sugg = slot.suggested_slot ? '\n\n💡 Suggerito: ' + slot.suggested_slot : '';
+    const msg = '⚠️ Attenzione\n\nNel carrello hai ' + pizzeInCarrello + ' pizze ma in questo slot sono disponibili solo ' + slot.available + '.' + sugg + '\n\nVuoi comunque procedere?';
     if (!confirm(msg)) return;
   }
   selectedSlot = slot;
