@@ -138,14 +138,14 @@ function renderSlots() {
 function selectSlot(time) {
   const slot = timeSlots.find(x => x.time === time);
   if (!slot) return;
-  const pizzeInCarrello = cart.reduce((s, r) => s + r.quantity, 0);
+  const pizzeInCarrello = cart.reduce((s, r) => s + r.quantity * ({baby:1,normale:1,maxi:2,teglia:3}[r.size] || 1), 0);
   if (slot.overflow) {
     const sugg = slot.suggested_slot ? '\n\n💡 Suggerito: ' + slot.suggested_slot + ' (fascia successiva con posti)' : '';
     const msg = '⚠️ ATTENZIONE\n\nQuesto slot è in OVERFLOW (' + slot.occupied + '/' + slot.capacity + ' pizze, oltre la capacità).\n' + sugg + '\n\nVuoi comunque procedere?';
     if (!confirm(msg)) return;
   } else if (pizzeInCarrello > 0 && pizzeInCarrello > slot.available) {
     const sugg = slot.suggested_slot ? '\n\n💡 Suggerito: ' + slot.suggested_slot : '';
-    const msg = '⚠️ Attenzione\n\nNel carrello hai ' + pizzeInCarrello + ' pizze ma in questo slot sono disponibili solo ' + slot.available + '.' + sugg + '\n\nVuoi comunque procedere?';
+    const msg = '⚠️ Attenzione\n\nNel carrello hai ' + pizzeInCarrello + ' unità pizza (pesate: baby/classica=1, maxi=2, teglia=3) ma in questo slot sono disponibili solo ' + slot.available + '.' + sugg + '\n\nVuoi comunque procedere?';
     if (!confirm(msg)) return;
   }
   selectedSlot = slot;

@@ -701,7 +701,7 @@ app.get('/api/time-slots', (req, res) => {
     const interval = parseInt(settings.slot_interval_minutes) || 15;
     const openTime = settings.opening_time || '18:00';
     const closeTime = settings.closing_time || '23:30';
-    const rows = db.prepare(`SELECT substr(o.scheduled_for, 12, 5) AS slot_time, SUM(oi.quantity) AS pizza_count FROM orders o JOIN order_items oi ON oi.order_id = o.id JOIN menu_items mi ON mi.id = oi.menu_item_id LEFT JOIN categories c ON c.id = mi.category_id WHERE o.restaurant_id = 1 AND o.status != 'annullato' AND substr(o.scheduled_for, 1, 10) = ? AND (c.name IS NULL OR LOWER(c.name) LIKE '%pizz%') GROUP BY o.scheduled_for`).all(date);
+    const rows = db.prepare(`SELECT substr(o.scheduled_for, 12, 5) AS slot_time, SUM(oi.quantity * CASE oi.size WHEN 'maxi' THEN 2 WHEN 'teglia' THEN 3 ELSE 1 END) AS pizza_count FROM orders o JOIN order_items oi ON oi.order_id = o.id JOIN menu_items mi ON mi.id = oi.menu_item_id LEFT JOIN categories c ON c.id = mi.category_id WHERE o.restaurant_id = 1 AND o.status != 'annullato' AND substr(o.scheduled_for, 1, 10) = ? AND (c.name IS NULL OR LOWER(c.name) LIKE '%pizz%') GROUP BY o.scheduled_for`).all(date);
     const occupiedMap = {}; for (const r of rows) occupiedMap[r.slot_time] = r.pizza_count;
     const [oh, om] = openTime.split(':').map(Number); const [ch, cm] = closeTime.split(':').map(Number);
     const startM = oh * 60 + om; const endM = ch * 60 + cm;
@@ -745,7 +745,7 @@ app.get('/api/capacity/status', requireRole(['admin','cassa']), (req, res) => {
     const interval = parseInt(settings.slot_interval_minutes) || 15;
     const openTime = settings.opening_time || '18:00';
     const closeTime = settings.closing_time || '23:30';
-    const rows = db.prepare(`SELECT substr(o.scheduled_for, 12, 5) AS slot_time, SUM(oi.quantity) AS pizza_count FROM orders o JOIN order_items oi ON oi.order_id = o.id JOIN menu_items mi ON mi.id = oi.menu_item_id LEFT JOIN categories c ON c.id = mi.category_id WHERE o.restaurant_id = 1 AND o.status != 'annullato' AND substr(o.scheduled_for, 1, 10) = ? AND (c.name IS NULL OR LOWER(c.name) LIKE '%pizz%') GROUP BY o.scheduled_for`).all(date);
+    const rows = db.prepare(`SELECT substr(o.scheduled_for, 12, 5) AS slot_time, SUM(oi.quantity * CASE oi.size WHEN 'maxi' THEN 2 WHEN 'teglia' THEN 3 ELSE 1 END) AS pizza_count FROM orders o JOIN order_items oi ON oi.order_id = o.id JOIN menu_items mi ON mi.id = oi.menu_item_id LEFT JOIN categories c ON c.id = mi.category_id WHERE o.restaurant_id = 1 AND o.status != 'annullato' AND substr(o.scheduled_for, 1, 10) = ? AND (c.name IS NULL OR LOWER(c.name) LIKE '%pizz%') GROUP BY o.scheduled_for`).all(date);
     const occupiedMap = {}; for (const r of rows) occupiedMap[r.slot_time] = r.pizza_count;
     const [oh, om] = openTime.split(':').map(Number); const [ch, cm] = closeTime.split(':').map(Number);
     const startM = oh * 60 + om; const endM = ch * 60 + cm;
