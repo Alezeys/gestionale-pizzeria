@@ -776,15 +776,31 @@ function selectDeliveryAddress(idx) {
 async function updateNearbyBanner() {
   const banner = document.getElementById('nearby-banner');
   if (!banner) return;
-  if (orderType !== 'consegna' || !_deliveryCoords || !selectedSlot) { banner.style.display = 'none'; return; }
+  if (orderType !== 'consegna' || !_deliveryCoords) { banner.style.display = 'none'; return; }
+  const slotDate = selectedSlot ? selectedSlot.scheduled_for.substring(0, 10) : new Date().toISOString().slice(0, 10);
+
+  // Caso 1: slot già selezionato -> mostra consegne vicine in quella fascia
+  if (selectedSlot) {
+    try {
+      const data = await API.get('/api/orders/nearby-coords?lat=' + _deliveryCoords.lat + '&lng=' + _deliveryCoords.lng + '&date=' + slotDate + '&slot=' + selectedSlot.time + '&radius=800');
+      if (!data || !data.orders || data.orders.length === 0) { banner.style.display = 'none'; return; }
+      const count = data.orders.length;
+      const closest = data.orders[0];
+      banner.innerHTML = '<div style="background:#e3f2fd; border-left:4px solid #1976d2; padding:0.8rem 1rem; border-radius:4px; font-size:0.9rem;"><div style="font-weight:700; color:#1565c0; margin-bottom:0.3rem;">📍 ' + count + ' consegne vicine in questa fascia (' + selectedSlot.time + ')</div><div>Il più vicino: <strong>' + escapeHtml(closest.customer || closest.address) + '</strong> a ' + closest.distance_m + 'm. Puoi abbinarle allo stesso fattorino.</div></div>';
+      banner.style.display = 'block';
+    } catch(e) { banner.style.display = 'none'; }
+    return;
+  }
+
+  // Caso 2: nessuno slot selezionato -> suggerisce la fascia migliore
   try {
-    const slotDate = selectedSlot.scheduled_for ? selectedSlot.scheduled_for.substring(0, 10) : new Date().toISOString().slice(0, 10);
-    const slotTime = selectedSlot.time;
-    const data = await API.get('/api/orders/nearby-coords?lat=' + _deliveryCoords.lat + '&lng=' + _deliveryCoords.lng + '&date=' + slotDate + '&slot=' + slotTime + '&radius=800');
-    if (!data || !data.orders || data.orders.length === 0) { banner.style.display = 'none'; return; }
-    const count = data.orders.length;
-    const closest = data.orders[0];
-    banner.innerHTML = '<div style="background:#e3f2fd; border-left:4px solid #1976d2; padding:0.8rem 1rem; border-radius:4px; font-size:0.9rem;"><div style="font-weight:700; color:#1565c0; margin-bottom:0.3rem;">📍 ' + count + ' consegne vicine in questa fascia (' + slotTime + ')</div><div>Il più vicino: <strong>' + escapeHtml(closest.customer || closest.address) + '</strong> a ' + closest.distance_m + 'm. Puoi abbinarle allo stesso fattorino.</div></div>';
+    const data = await API.get('/api/orders/suggest-slot?lat=' + _deliveryCoords.lat + '&lng=' + _deliveryCoords.lng + '&date=' + slotDate + '&radius=1500');
+    if (!data || !data.suggested_slot) { banner.style.display = 'none'; return; }
+    const slot = data.suggested_slot;
+    const cnt = data.suggested_count;
+    const dist = data.suggested_avg_distance_m;
+    const distTxt = dist !== null ? ' (media ' + dist + 'm)' : '';
+    banner.innerHTML = '<div style="background:#e8f5e9; border-left:4px solid #2e7d32; padding:0.8rem 1rem; border-radius:4px; font-size:0.9rem;"><div style="font-weight:700; color:#2e7d32; margin-bottom:0.3rem;">🎯 Fascia suggerita: ' + slot + '</div><div>Ci sono già <strong>' + cnt + ' consegne</strong> nella stessa zona' + distTxt + '. Usare la stessa fascia rende il giro del fattorino più efficiente.</div><button type="button" onclick="applySuggestedSlot(\'' + slot + '\')" style="margin-top:0.5rem; background:#2e7d32; padding:0.5rem 1rem; font-size:0.85rem;">Usa ' + slot + '</button></div>';
     banner.style.display = 'block';
   } catch(e) { banner.style.display = 'none'; }
 }

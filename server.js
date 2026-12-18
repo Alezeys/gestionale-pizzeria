@@ -848,6 +848,60 @@ app.get('/api/geo/search', async (req, res) => {
   }
 });
 
+app.get('/api/orders/suggest-slot', requireRole(['admin','cassa']), (req, res) => {
+  try {
+    const lat = parseFloat(req.query.lat);
+    const lng = parseFloat(req.query.lng);
+    if (isNaN(lat) || isNaN(lng)) return res.status(400).json({ error: 'lat/lng non validi.' });
+    const date = req.query.date || new Date().toISOString().slice(0,10);
+    const radius = Math.min(5000, Math.max(200, parseInt(req.query.radius, 10) || 1500));
+    const s = db.prepare('SELECT key, value FROM settings WHERE restaurant_id = 1').all();
+    const settings = {}; for (const r of s) settings[r.key] = r.value;
+    const capacity = parseInt(settings.slot_capacity) || 10;
+    const interval = parseInt(settings.slot_interval_minutes) || 15;
+    const openTime = settings.opening_time || '18:00';
+    const closeTime = settings.closing_time || '23:30';
+    const rows = db.prepare("SELECT o.id, o.scheduled_for, o.delivery_lat, o.delivery_lng FROM orders o WHERE o.restaurant_id = 1 AND o.order_type = 'consegna' AND o.status != 'annullato' AND substr(o.scheduled_for, 1, 10) = ? AND o.delivery_lat IS NOT NULL AND o.delivery_lng IS NOT NULL").all(date);
+    const occRows = db.prepare("SELECT substr(o.scheduled_for, 12, 5) AS slot_time, SUM(oi.quantity * CASE oi.size WHEN 'maxi' THEN 2 WHEN 'teglia' THEN 3 ELSE 1 END) AS pizza_count FROM orders o JOIN order_items oi ON oi.order_id = o.id JOIN menu_items mi ON mi.id = oi.menu_item_id LEFT JOIN categories c ON c.id = mi.category_id WHERE o.restaurant_id = 1 AND o.status != 'annullato' AND substr(o.scheduled_for, 1, 10) = ? AND (c.name IS NULL OR LOWER(c.name) LIKE '%pizz%') GROUP BY o.scheduled_for").all(date);
+    const occupiedMap = {}; for (const r of occRows) occupiedMap[r.slot_time] = r.pizza_count;
+    const haversine = (lat1, lng1, lat2, lng2) => { const R = 6371000; const dLat = (lat2-lat1)*Math.PI/180; const dLng = (lng2-lng1)*Math.PI/180; const a1 = lat1*Math.PI/180, a2 = lat2*Math.PI/180; const a = Math.sin(dLat/2)**2 + Math.cos(a1)*Math.cos(a2)*Math.sin(dLng/2)**2; return 2*R*Math.asin(Math.sqrt(a)); };
+    const [oh, om] = openTime.split(':').map(Number); const [ch, cm] = closeTime.split(':').map(Number);
+    const startM = oh * 60 + om; const endM = ch * 60 + cm;
+    const now = new Date(); const nowM = now.getHours() * 60 + now.getMinutes();
+    const isToday = date === new Date().toISOString().slice(0, 10);
+    const candidates = [];
+    for (let m = startM; m < endM; m += interval) {
+      const hh = String(Math.floor(m / 60)).padStart(2, '0');
+      const mm = String(m % 60).padStart(2, '0');
+      const timeStr = hh + ':' + mm;
+      if (isToday && m < nowM) continue;
+      const occupied = occupiedMap[timeStr] || 0;
+      const slotCap = getCapacityForSlot(date, timeStr, capacity);
+      const available = Math.max(0, slotCap - occupied);
+      if (available <= 0) continue;
+      const slotOrders = rows.filter(r => r.scheduled_for.substring(11, 16) === timeStr);
+      let nearbyCount = 0; let sumDist = 0;
+      for (const r of slotOrders) {
+        const d = haversine(lat, lng, r.delivery_lat, r.delivery_lng);
+        if (d <= radius) { nearbyCount++; sumDist += d; }
+      }
+      if (nearbyCount > 0) {
+        const avgDist = Math.round(sumDist / nearbyCount);
+        candidates.push({ slot: timeStr, nearby_count: nearbyCount, avg_distance_m: avgDist, available, capacity: slotCap, occupied, score: nearbyCount * 10000 - avgDist });
+      }
+    }
+    candidates.sort((a, b) => b.score - a.score);
+    const best = candidates[0] || null;
+    res.json({
+      date, radius_m: radius,
+      suggested_slot: best ? best.slot : null,
+      suggested_count: best ? best.nearby_count : 0,
+      suggested_avg_distance_m: best ? best.avg_distance_m : null,
+      candidates: candidates.slice(0, 5)
+    });
+  } catch (err) { logError('GET /api/orders/suggest-slot', err); res.status(500).json({ error: err.message }); }
+});
+
 app.get('/api/orders/nearby-coords', requireRole(['admin','cassa']), (req, res) => {
   try {
     const lat = parseFloat(req.query.lat);
