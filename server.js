@@ -764,6 +764,63 @@ app.get('/api/capacity/status', requireRole(['admin','cassa']), (req, res) => {
   } catch (err) { logError('GET /api/capacity/status', err); res.status(500).json({ error: err.message }); }
 });
 
+// ==== GEO PROXY (Photon — OSM, gratis, no signup) ====
+const PHOTON_URL = process.env.PHOTON_URL || 'https://photon.komoot.io';
+app.get('/api/geo/search', async (req, res) => {
+  try {
+    const q = (req.query.q || '').trim();
+    if (!q || q.length < 3) return res.json({ results: [] });
+    const limit = Math.min(10, Math.max(1, parseInt(req.query.limit, 10) || 6));
+    const url = PHOTON_URL + '/api/?q=' + encodeURIComponent(q) + '&limit=' + limit + '&lang=it';
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 4000);
+    let r;
+    try { r = await fetch(url, { signal: controller.signal }); }
+    finally { clearTimeout(timeout); }
+    if (!r.ok) return res.status(502).json({ error: 'Errore Photon' });
+    const data = await r.json();
+    const results = (data.features || []).map(f => {
+      const prop = f.properties || {};
+      const coords = f.geometry && f.geometry.coordinates ? f.geometry.coordinates : null;
+      const parts = [];
+      if (prop.street) parts.push(prop.housenumber ? prop.housenumber + ' ' + prop.street : prop.street);
+      if (prop.name && prop.name !== prop.street) parts.push(prop.name);
+      if (prop.city) parts.push(prop.city);
+      if (prop.postcode) parts.push(prop.postcode);
+      const label = parts.join(', ') || prop.name || '';
+      return { label, name: prop.name || '', street: prop.street || '', city: prop.city || '', postcode: prop.postcode || '', lat: coords ? coords[1] : null, lng: coords ? coords[0] : null };
+    }).filter(x => x.lat !== null && x.lng !== null && x.label);
+    res.json({ results });
+  } catch (err) {
+    if (err.name === 'AbortError') return res.status(504).json({ error: 'Timeout Photon' });
+    logError('GET /api/geo/search', err);
+    res.status(500).json({ error: 'Errore ricerca indirizzo.' });
+  }
+});
+
+app.get('/api/orders/nearby-coords', requireRole(['admin','cassa']), (req, res) => {
+  try {
+    const lat = parseFloat(req.query.lat);
+    const lng = parseFloat(req.query.lng);
+    if (isNaN(lat) || isNaN(lng)) return res.status(400).json({ error: 'lat/lng non validi.' });
+    const date = req.query.date || new Date().toISOString().slice(0,10);
+    const slot = req.query.slot || null;
+    const radius = Math.min(5000, Math.max(100, parseInt(req.query.radius, 10) || 800));
+    let sql = "SELECT o.id, o.scheduled_for, o.delivery_address, o.delivery_lat, o.delivery_lng, o.status, c.name AS customer_name FROM orders o LEFT JOIN customers c ON c.id = o.customer_id WHERE o.restaurant_id = 1 AND o.order_type = 'consegna' AND o.status != 'annullato' AND substr(o.scheduled_for, 1, 10) = ? AND o.delivery_lat IS NOT NULL AND o.delivery_lng IS NOT NULL";
+    const params = [date];
+    if (slot) { sql += ' AND substr(o.scheduled_for, 12, 5) = ?'; params.push(slot); }
+    const rows = db.prepare(sql).all(...params);
+    const haversine = (lat1, lng1, lat2, lng2) => { const R = 6371000; const dLat = (lat2-lat1)*Math.PI/180; const dLng = (lng2-lng1)*Math.PI/180; const a1 = lat1*Math.PI/180, a2 = lat2*Math.PI/180; const a = Math.sin(dLat/2)**2 + Math.cos(a1)*Math.cos(a2)*Math.sin(dLng/2)**2; return 2*R*Math.asin(Math.sqrt(a)); };
+    const nearby = [];
+    for (const r of rows) {
+      const d = haversine(lat, lng, r.delivery_lat, r.delivery_lng);
+      if (d <= radius) nearby.push({ id: r.id, customer: r.customer_name, address: r.delivery_address, slot: r.scheduled_for.substring(11,16), status: r.status, distance_m: Math.round(d) });
+    }
+    nearby.sort((a, b) => a.distance_m - b.distance_m);
+    res.json({ date, slot, radius_m: radius, count: nearby.length, orders: nearby });
+  } catch (err) { logError('GET /api/orders/nearby-coords', err); res.status(500).json({ error: err.message }); }
+});
+
 app.get('/api/categories', (req, res) => { res.json(db.prepare(`SELECT * FROM categories WHERE restaurant_id = 1 ORDER BY sort_order ASC, name ASC`).all()); });
 app.post('/api/categories', requireRole(['admin']), (req, res) => { const { name } = req.body; if (!name || name.trim() === '') return res.status(400).json({ error: 'Nome obbligatorio.' }); const max = db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS max FROM categories').get().max; const i = db.prepare(`INSERT INTO categories (restaurant_id, name, sort_order) VALUES (1, ?, ?)`).run(name.trim(), max + 1); res.status(201).json(db.prepare('SELECT * FROM categories WHERE id = ?').get(i.lastInsertRowid)); });
 app.put('/api/categories/:id', requireRole(['admin']), (req, res) => { db.prepare(`UPDATE categories SET name = ? WHERE id = ?`).run(req.body.name.trim(), parseInt(req.params.id, 10)); res.json({ success: true }); });
@@ -884,6 +941,12 @@ app.post('/api/orders', requireRole(['admin', 'cassa']), (req, res) => {
       if (customer_id) {
         const cust = db.prepare('SELECT zone_id, latitude, longitude FROM customers WHERE id = ?').get(customer_id);
         if (cust) { finalZone = cust.zone_id; finalLat = cust.latitude; finalLng = cust.longitude; }
+      }
+      // Override da autocomplete indirizzo
+      if (req.body.delivery_lat != null && req.body.delivery_lng != null) {
+        const blat = parseFloat(req.body.delivery_lat);
+        const blng = parseFloat(req.body.delivery_lng);
+        if (!isNaN(blat) && !isNaN(blng)) { finalLat = blat; finalLng = blng; }
       }
       const info = db.prepare(`INSERT INTO orders (restaurant_id, customer_id, order_type, status, total_cents, delivery_address, notes, scheduled_for, zone_id, delivery_lat, delivery_lng) VALUES (1, ?, ?, 'nuovo', ?, ?, ?, ?, ?, ?, ?)`).run(customer_id || null, order_type, total_cents, delivery_address || null, notes || null, scheduled_for, finalZone, finalLat, finalLng);
       const insertItem = db.prepare(`INSERT INTO order_items (restaurant_id, order_id, menu_item_id, second_menu_item_id, quantity, unit_price_cents, notes, size) VALUES (1, ?, ?, ?, ?, ?, ?, ?)`);

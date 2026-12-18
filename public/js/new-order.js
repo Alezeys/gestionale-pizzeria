@@ -27,6 +27,7 @@ async function initNewOrder() {
   document.getElementById('nc-name').addEventListener('input', liveSearchNewCustomer);
   document.getElementById('nc-phone').addEventListener('input', liveSearchNewCustomer);
   document.getElementById('create-order-btn').addEventListener('click', createOrder);
+  initDeliveryAutocomplete();
   // Ripeti ordine se URL contiene ?repeat=ID
   const params = new URLSearchParams(window.location.search);
   const repeatId = params.get('repeat');
@@ -150,6 +151,7 @@ function selectSlot(time) {
   }
   selectedSlot = slot;
   renderSlots();
+  updateNearbyBanner();
 }
 
 async function loadCategories() { try { allCategories = await API.get('/api/categories'); if (allCategories.length > 0) activeCategoryId = allCategories[0].id; renderCategoryFilters(); } catch(e){} }
@@ -424,7 +426,10 @@ function selectCustomer(c) {
   document.getElementById('selected-badge').innerHTML = `✅ Cliente: <strong>${escapeHtml(c.name)}</strong>${c.phone ? ' · ' + escapeHtml(c.phone) : ''} <button type="button" onclick="clearSelectedCustomer()" style="margin-left:0.5rem; background:#999; padding:0.25rem 0.7rem; font-size:0.8rem; border-radius:4px; border:none; color:white; cursor:pointer;">Cambia</button>`;
   document.getElementById('selected-badge').style.display = 'block';
   document.getElementById('customer-picker').style.display = 'none';
+  if (c.latitude != null && c.longitude != null) { _deliveryCoords = { lat: c.latitude, lng: c.longitude }; }
+  else { _deliveryCoords = null; }
   updateSlotSuggestion();
+  updateNearbyBanner();
 }
 
 function clearSelectedCustomer() {
@@ -433,7 +438,9 @@ function clearSelectedCustomer() {
   document.getElementById('customer-picker').style.display = 'block';
   document.getElementById('nc-name').value = ''; document.getElementById('nc-phone').value = ''; document.getElementById('nc-address').value = '';
   document.getElementById('nc-live-results').innerHTML = ''; document.getElementById('customer-search').value = ''; document.getElementById('customer-results').innerHTML = '';
+  _deliveryCoords = null;
   updateSlotSuggestion();
+  updateNearbyBanner();
 }
 
 async function saveOrSelectCustomer() {
@@ -492,7 +499,7 @@ async function createOrder() {
   const delivery_address = document.getElementById('delivery-address').value.trim() || null;
   const notes = document.getElementById('order-notes').value.trim() || null;
   if (orderType === 'consegna' && !delivery_address && !customer_id) return showMessage('❌ Per una consegna serve l\'indirizzo.', 'error');
-  const payload = { customer_id: customer_id ? parseInt(customer_id, 10) : null, order_type: orderType, delivery_address, notes, scheduled_for: selectedSlot.scheduled_for, items: cart.map(r => ({ menu_item_id: r.menuItem.id, second_menu_item_id: r.secondMenuItem ? r.secondMenuItem.id : null, size: r.size || 'normale', quantity: r.quantity, notes: r.notes || null, modifiers: r.modifiers })) };
+  const payload = { customer_id: customer_id ? parseInt(customer_id, 10) : null, order_type: orderType, delivery_address, notes, scheduled_for: selectedSlot.scheduled_for, delivery_lat: _deliveryCoords ? _deliveryCoords.lat : null, delivery_lng: _deliveryCoords ? _deliveryCoords.lng : null, items: cart.map(r => ({ menu_item_id: r.menuItem.id, second_menu_item_id: r.secondMenuItem ? r.secondMenuItem.id : null, size: r.size || 'normale', quantity: r.quantity, notes: r.notes || null, modifiers: r.modifiers })) };
   try {
     const created = await API.post('/api/orders', payload);
     showMessage(`✅ Ordine #${created.id} per le ${selectedSlot.time}! Totale: ${formatPrice(created.total_cents, settings.valuta || '€')}`, 'success');
@@ -710,4 +717,74 @@ function applySuggestedSlot(time) {
   const slot = timeSlots.find(x => x.time === time);
   if (!slot) { showMessage('⚠️ Slot ' + time + ' non più disponibile.', 'error'); return; }
   selectSlot(time);
+}
+
+// ==== GEO / AUTOCOMPLETE ====
+let _acTimer = null;
+let _deliveryCoords = null;
+
+function initDeliveryAutocomplete() {
+  const inp = document.getElementById('delivery-address');
+  if (!inp) return;
+  const wrap = document.getElementById('delivery-address-wrap');
+  const box = document.getElementById('delivery-address-suggestions');
+  if (!box) return;
+  inp.addEventListener('input', (e) => {
+    _deliveryCoords = null;
+    const q = e.target.value.trim();
+    if (_acTimer) clearTimeout(_acTimer);
+    if (q.length < 3) { box.innerHTML = ''; box.style.display = 'none'; return; }
+    _acTimer = setTimeout(() => _doAutocomplete(q), 350);
+  });
+  inp.addEventListener('blur', () => {
+    setTimeout(async () => {
+      const q = inp.value.trim();
+      if (!q || _deliveryCoords) return;
+      try {
+        const r = await API.get('/api/geo/search?q=' + encodeURIComponent(q) + '&limit=1');
+        if (r && r.results && r.results.length > 0) { _deliveryCoords = { lat: r.results[0].lat, lng: r.results[0].lng }; updateNearbyBanner(); }
+      } catch(e) {}
+    }, 200);
+  });
+  document.addEventListener('click', (e) => {
+    if (wrap && !wrap.contains(e.target)) { box.innerHTML = ''; box.style.display = 'none'; }
+  });
+}
+
+async function _doAutocomplete(q) {
+  const box = document.getElementById('delivery-address-suggestions');
+  try {
+    const r = await API.get('/api/geo/search?q=' + encodeURIComponent(q) + '&limit=6');
+    if (!r || !r.results || r.results.length === 0) { box.innerHTML = ''; box.style.display = 'none'; return; }
+    window._lastAcResults = r.results;
+    box.innerHTML = r.results.map((p, i) => '<div onclick="selectDeliveryAddress(' + i + ')" style="padding:0.5rem; border-bottom:1px solid #eee; cursor:pointer; font-size:0.9rem;">' + escapeHtml(p.label) + '</div>').join('');
+    box.style.display = 'block';
+  } catch(e) { box.style.display = 'none'; }
+}
+
+function selectDeliveryAddress(idx) {
+  const results = window._lastAcResults;
+  if (!results || !results[idx]) return;
+  const p = results[idx];
+  document.getElementById('delivery-address').value = p.label;
+  _deliveryCoords = { lat: p.lat, lng: p.lng };
+  const box = document.getElementById('delivery-address-suggestions');
+  box.innerHTML = ''; box.style.display = 'none';
+  updateNearbyBanner();
+}
+
+async function updateNearbyBanner() {
+  const banner = document.getElementById('nearby-banner');
+  if (!banner) return;
+  if (orderType !== 'consegna' || !_deliveryCoords || !selectedSlot) { banner.style.display = 'none'; return; }
+  try {
+    const slotDate = selectedSlot.scheduled_for ? selectedSlot.scheduled_for.substring(0, 10) : new Date().toISOString().slice(0, 10);
+    const slotTime = selectedSlot.time;
+    const data = await API.get('/api/orders/nearby-coords?lat=' + _deliveryCoords.lat + '&lng=' + _deliveryCoords.lng + '&date=' + slotDate + '&slot=' + slotTime + '&radius=800');
+    if (!data || !data.orders || data.orders.length === 0) { banner.style.display = 'none'; return; }
+    const count = data.orders.length;
+    const closest = data.orders[0];
+    banner.innerHTML = '<div style="background:#e3f2fd; border-left:4px solid #1976d2; padding:0.8rem 1rem; border-radius:4px; font-size:0.9rem;"><div style="font-weight:700; color:#1565c0; margin-bottom:0.3rem;">📍 ' + count + ' consegne vicine in questa fascia (' + slotTime + ')</div><div>Il più vicino: <strong>' + escapeHtml(closest.customer || closest.address) + '</strong> a ' + closest.distance_m + 'm. Puoi abbinarle allo stesso fattorino.</div></div>';
+    banner.style.display = 'block';
+  } catch(e) { banner.style.display = 'none'; }
 }
