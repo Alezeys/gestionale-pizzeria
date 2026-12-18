@@ -154,7 +154,17 @@ function selectSlot(time) {
 
 async function loadCategories() { try { allCategories = await API.get('/api/categories'); if (allCategories.length > 0) activeCategoryId = allCategories[0].id; renderCategoryFilters(); } catch(e){} }
 async function loadIngredients() { try { allIngredients = await API.get('/api/ingredients'); } catch(e){} }
-async function loadCustomers() { try { customers = await API.get('/api/customers'); } catch(e){} }
+async function loadCustomers() {
+  try {
+    customers = await API.get('/api/customers');
+    const sel = document.getElementById('customer-select');
+    if (sel) {
+      const prev = sel.value;
+      sel.innerHTML = '<option value="">—</option>' + customers.map(c => '<option value="' + c.id + '">' + escapeHtml(c.name) + '</option>').join('');
+      if (prev && customers.some(c => String(c.id) === String(prev))) sel.value = prev;
+    }
+  } catch(e){}
+}
 
 function buildTypePicker() {
   const container = document.getElementById('type-picker');
@@ -445,14 +455,36 @@ async function createOrder() {
 
   // BLOCCO 3B: per le consegne il cliente DEVE avere un telefono
   if (orderType === 'consegna') {
-    const customerId = document.getElementById('customer-select').value;
+    let customerId = document.getElementById('customer-select').value;
     let hasPhone = false;
     if (customerId) {
       const c = customers.find(x => String(x.id) === String(customerId));
       if (c && c.phone && c.phone.trim()) hasPhone = true;
     }
+    // Auto-salva il cliente se l'utente ha compilato nome + telefono ma non ha cliccato Salva
     if (!hasPhone) {
-      return showMessage('❌ Per una consegna il cliente deve avere un numero di telefono. Seleziona un cliente con telefono o inseriscilo nel form "Aggiungi nuovo cliente".', 'error');
+      const ncNameEl = document.getElementById('nc-name');
+      const ncPhoneEl = document.getElementById('nc-phone');
+      const ncName = ncNameEl ? ncNameEl.value.trim() : '';
+      const ncPhone = ncPhoneEl ? ncPhoneEl.value.trim() : '';
+      if (ncName && ncPhone) {
+        await saveOrSelectCustomer();
+        customerId = document.getElementById('customer-select').value;
+        if (customerId) {
+          const c2 = customers.find(x => String(x.id) === String(customerId));
+          if (c2 && c2.phone && c2.phone.trim()) hasPhone = true;
+        }
+      }
+    }
+    if (!hasPhone) {
+      let hint = 'Seleziona un cliente con telefono dalla lista, oppure compila nome e telefono in "Aggiungi nuovo cliente" e clicca Salva.';
+      if (customerId) {
+        const c3 = customers.find(x => String(x.id) === String(customerId));
+        if (c3 && (!c3.phone || !c3.phone.trim())) {
+          hint = 'Il cliente selezionato non ha un telefono salvato. Vai in Clienti e aggiungi il telefono, oppure seleziona un altro cliente.';
+        }
+      }
+      return showMessage('❌ Per una consegna serve un cliente con telefono. ' + hint, 'error');
     }
   }
   if (!selectedSlot) return showMessage('❌ Seleziona un orario per l\'ordine.', 'error');
