@@ -766,33 +766,83 @@ app.get('/api/capacity/status', requireRole(['admin','cassa']), (req, res) => {
 
 // ==== GEO PROXY (Photon — OSM, gratis, no signup) ====
 const PHOTON_URL = process.env.PHOTON_URL || 'https://photon.komoot.io';
+const NOMINATIM_URL = process.env.NOMINATIM_URL || 'https://nominatim.openstreetmap.org';
+const GEO_UA = 'PizzaPlanetGestionale/1.0 (https://pizzaplanet-belpasso.fly.dev)';
+
+async function geoFetch(url, timeoutMs) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs || 4000);
+  try {
+    return await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': GEO_UA,
+        'Accept': 'application/json',
+        'Accept-Language': 'it'
+      }
+    });
+  } finally { clearTimeout(timeout); }
+}
+
 app.get('/api/geo/search', async (req, res) => {
   try {
     const q = (req.query.q || '').trim();
     if (!q || q.length < 3) return res.json({ results: [] });
     const limit = Math.min(10, Math.max(1, parseInt(req.query.limit, 10) || 6));
-    const url = PHOTON_URL + '/api/?q=' + encodeURIComponent(q) + '&limit=' + limit + '&lang=it';
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 4000);
-    let r;
-    try { r = await fetch(url, { signal: controller.signal }); }
-    finally { clearTimeout(timeout); }
-    if (!r.ok) return res.status(502).json({ error: 'Errore Photon' });
-    const data = await r.json();
-    const results = (data.features || []).map(f => {
-      const prop = f.properties || {};
-      const coords = f.geometry && f.geometry.coordinates ? f.geometry.coordinates : null;
-      const parts = [];
-      if (prop.street) parts.push(prop.housenumber ? prop.housenumber + ' ' + prop.street : prop.street);
-      if (prop.name && prop.name !== prop.street) parts.push(prop.name);
-      if (prop.city) parts.push(prop.city);
-      if (prop.postcode) parts.push(prop.postcode);
-      const label = parts.join(', ') || prop.name || '';
-      return { label, name: prop.name || '', street: prop.street || '', city: prop.city || '', postcode: prop.postcode || '', lat: coords ? coords[1] : null, lng: coords ? coords[0] : null };
-    }).filter(x => x.lat !== null && x.lng !== null && x.label);
-    res.json({ results });
+
+    // 1. Prova Photon (con User-Agent)
+    let photonStatus = null;
+    try {
+      const r = await geoFetch(PHOTON_URL + '/api/?q=' + encodeURIComponent(q) + '&limit=' + limit + '&lang=it', 4000);
+      photonStatus = r.status;
+      if (r.ok) {
+        const data = await r.json();
+        const results = (data.features || []).map(f => {
+          const prop = f.properties || {};
+          const coords = f.geometry && f.geometry.coordinates ? f.geometry.coordinates : null;
+          const parts = [];
+          if (prop.street) parts.push(prop.housenumber ? prop.housenumber + ' ' + prop.street : prop.street);
+          if (prop.name && prop.name !== prop.street) parts.push(prop.name);
+          if (prop.city) parts.push(prop.city);
+          if (prop.postcode) parts.push(prop.postcode);
+          const label = parts.join(', ') || prop.name || '';
+          return { label, name: prop.name || '', street: prop.street || '', city: prop.city || '', postcode: prop.postcode || '', lat: coords ? coords[1] : null, lng: coords ? coords[0] : null };
+        }).filter(x => x.lat !== null && x.lng !== null && x.label);
+        if (results.length > 0) return res.json({ results, source: 'photon' });
+      } else {
+        const body = await r.text().catch(() => '');
+        console.error('[geo] Photon status=' + r.status + ' body=' + body.slice(0, 200));
+      }
+    } catch (e) {
+      console.error('[geo] Photon errore:', e.name || e.message);
+    }
+
+    // 2. Fallback: Nominatim (OSM)
+    try {
+      const r2 = await geoFetch(NOMINATIM_URL + '/search?format=jsonv2&addressdetails=1&limit=' + limit + '&accept-language=it&q=' + encodeURIComponent(q), 5000);
+      if (r2.ok) {
+        const arr = await r2.json();
+        const results = (arr || []).map(x => ({
+          label: x.display_name || x.name || '',
+          name: x.name || '',
+          street: (x.address && (x.address.road || '')) || '',
+          city: (x.address && (x.address.city || x.address.town || x.address.village || '')) || '',
+          postcode: (x.address && x.address.postcode) || '',
+          lat: parseFloat(x.lat),
+          lng: parseFloat(x.lon)
+        })).filter(x => !isNaN(x.lat) && !isNaN(x.lng) && x.label);
+        return res.json({ results, source: 'nominatim' });
+      } else {
+        const body = await r2.text().catch(() => '');
+        console.error('[geo] Nominatim status=' + r2.status + ' body=' + body.slice(0, 200));
+      }
+    } catch (e) {
+      console.error('[geo] Nominatim errore:', e.name || e.message);
+    }
+
+    res.status(502).json({ error: 'Servizio indirizzi non disponibile (Photon ' + (photonStatus || 'timeout') + '). Riprova tra poco.' });
   } catch (err) {
-    if (err.name === 'AbortError') return res.status(504).json({ error: 'Timeout Photon' });
+    if (err.name === 'AbortError') return res.status(504).json({ error: 'Timeout ricerca indirizzo.' });
     logError('GET /api/geo/search', err);
     res.status(500).json({ error: 'Errore ricerca indirizzo.' });
   }
