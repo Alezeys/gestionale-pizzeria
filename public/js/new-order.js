@@ -726,6 +726,7 @@ let _acTimer = null;
 let _deliveryCoords = null;
 
 function initDeliveryAutocomplete() {
+  console.log('[DBG] initDeliveryAutocomplete');
   const inp = document.getElementById('delivery-address');
   if (!inp) return;
   const wrap = document.getElementById('delivery-address-wrap');
@@ -770,12 +771,14 @@ function selectDeliveryAddress(idx) {
   const p = results[idx];
   document.getElementById('delivery-address').value = p.label;
   _deliveryCoords = { lat: p.lat, lng: p.lng };
+  console.log('[DBG] selectDeliveryAddress', p.label, _deliveryCoords);
   const box = document.getElementById('delivery-address-suggestions');
   box.innerHTML = ''; box.style.display = 'none';
   updateNearbyBanner();
 }
 
 async function updateNearbyBanner() {
+  console.log('[DBG] updateNearbyBanner called, orderType=', orderType, '_deliveryCoords=', _deliveryCoords, 'selectedSlot=', selectedSlot ? selectedSlot.time : null);
   const banner = document.getElementById('nearby-banner');
   if (!banner) return;
   if (orderType !== 'consegna') { banner.style.display = 'none'; return; }
