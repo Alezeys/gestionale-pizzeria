@@ -146,6 +146,8 @@ function requireRole(roles) {
 }
 
 // ==== CAPACITY HELPER ====
+function roundUp50(cents) { return Math.ceil(cents / 50) * 50; }
+
 function getCapacityForSlot(date, time, globalDefault) {
   const ov = db.prepare('SELECT capacity FROM slot_capacity_overrides WHERE restaurant_id = 1 AND date = ? AND time = ?').get(date, time);
   return ov ? ov.capacity : globalDefault;
@@ -892,6 +894,7 @@ app.get('/api/orders/suggest-slot', requireRole(['admin','cassa']), (req, res) =
     }
     candidates.sort((a, b) => b.score - a.score);
     const best = candidates[0] || null;
+    console.log('[suggest-slot] date=' + date + ' radius=' + radius + ' rows=' + rows.length + ' candidates=' + candidates.length + ' isToday=' + isToday + ' nowM=' + nowM + ' best=' + (best ? best.slot : 'none'));
     res.json({
       date, radius_m: radius,
       suggested_slot: best ? best.slot : null,
@@ -1032,9 +1035,9 @@ app.post('/api/orders', requireRole(['admin', 'cassa']), (req, res) => {
       // Prezzo finale: media ceil se half, altrimenti pieno
       let prezzoUnitario;
       if (secondPiatto) {
-        prezzoUnitario = Math.ceil((prezzoA_full + prezzoB_full) / 2);
+        prezzoUnitario = roundUp50((prezzoA_full + prezzoB_full) / 2);
       } else {
-        prezzoUnitario = prezzoA_full;
+        prezzoUnitario = roundUp50(prezzoA_full);
       }
       total_cents += prezzoUnitario * it.quantity;
       righePronte.push({ menu_item_id: piatto.id, second_menu_item_id: secondPiatto ? secondPiatto.id : null, size, quantity: it.quantity, unit_price_cents: prezzoUnitario, notes: it.notes || null, modifiers });

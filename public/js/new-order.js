@@ -250,6 +250,8 @@ function closeSizePicker() {
 }
 
 function changeQty(cartId, delta) { const row = cart.find(r => r.cartId === cartId); if (!row) return; row.quantity += delta; if (row.quantity <= 0) cart = cart.filter(r => r.cartId !== cartId); renderCart(); }
+function roundUp50(c) { return Math.ceil(c / 50) * 50; }
+
 function getRowPrice(row) {
   // Half: ricalcola la media ceil con i modifier (coerente col backend)
   if (row.secondMenuItem) {
@@ -264,11 +266,11 @@ function getRowPrice(row) {
       else if (m.half === 'second') priceB += m.price_adjustment_cents;
       else priceA += m.price_adjustment_cents, priceB += m.price_adjustment_cents;
     }
-    return Math.ceil((priceA + priceB) / 2);
+    return roundUp50((priceA + priceB) / 2);
   }
   let p = row.sizePrice || row.menuItem.price_cents;
   for (const m of row.modifiers) p += m.price_adjustment_cents;
-  return p;
+  return roundUp50(p);
 }
 function cartTotalCents() { return cart.reduce((s, r) => s + getRowPrice(r) * r.quantity, 0); }
 
@@ -571,7 +573,7 @@ function halfCalcPrice() {
   const szA = halfPriceFor(first, size);
   const szB = halfPriceFor(second, size);
   if (szA === null || szB === null) return null;
-  return Math.ceil((szA + szB) / 2);
+  return roundUp50((szA + szB) / 2);
 }
 
 function renderHalfPicker() {
@@ -776,10 +778,26 @@ function selectDeliveryAddress(idx) {
 async function updateNearbyBanner() {
   const banner = document.getElementById('nearby-banner');
   if (!banner) return;
-  if (orderType !== 'consegna' || !_deliveryCoords) { banner.style.display = 'none'; return; }
-  const slotDate = selectedSlot ? selectedSlot.scheduled_for.substring(0, 10) : new Date().toISOString().slice(0, 10);
+  if (orderType !== 'consegna') { banner.style.display = 'none'; return; }
 
-  // Caso 1: slot già selezionato -> mostra consegne vicine in quella fascia
+  // Auto-geocode: se mancano le coordinate, prova a geocodificare l'indirizzo digitato
+  if (!_deliveryCoords) {
+    const addrEl = document.getElementById('delivery-address');
+    const addr = addrEl ? addrEl.value.trim() : '';
+    if (addr && addr.length >= 5) {
+      try {
+        const r = await API.get('/api/geo/search?q=' + encodeURIComponent(addr) + '&limit=1');
+        if (r && r.results && r.results.length > 0) {
+          _deliveryCoords = { lat: r.results[0].lat, lng: r.results[0].lng };
+        }
+      } catch(e) {}
+    }
+  }
+  if (!_deliveryCoords) { banner.style.display = 'none'; return; }
+
+  const slotDate = selectedSlot ? selectedSlot.scheduled_for.substring(0, 10) : new Date().toISOString().slice(0, 10);
+  console.log('[nearby] coords=', _deliveryCoords, 'selectedSlot=', selectedSlot ? selectedSlot.time : 'null', 'date=', slotDate);
+
   if (selectedSlot) {
     try {
       const data = await API.get('/api/orders/nearby-coords?lat=' + _deliveryCoords.lat + '&lng=' + _deliveryCoords.lng + '&date=' + slotDate + '&slot=' + selectedSlot.time + '&radius=800');
@@ -792,9 +810,9 @@ async function updateNearbyBanner() {
     return;
   }
 
-  // Caso 2: nessuno slot selezionato -> suggerisce la fascia migliore
   try {
     const data = await API.get('/api/orders/suggest-slot?lat=' + _deliveryCoords.lat + '&lng=' + _deliveryCoords.lng + '&date=' + slotDate + '&radius=1500');
+    console.log('[nearby] suggest-slot response=', data);
     if (!data || !data.suggested_slot) { banner.style.display = 'none'; return; }
     const slot = data.suggested_slot;
     const cnt = data.suggested_count;
@@ -802,5 +820,5 @@ async function updateNearbyBanner() {
     const distTxt = dist !== null ? ' (media ' + dist + 'm)' : '';
     banner.innerHTML = '<div style="background:#e8f5e9; border-left:4px solid #2e7d32; padding:0.8rem 1rem; border-radius:4px; font-size:0.9rem;"><div style="font-weight:700; color:#2e7d32; margin-bottom:0.3rem;">🎯 Fascia suggerita: ' + slot + '</div><div>Ci sono già <strong>' + cnt + ' consegne</strong> nella stessa zona' + distTxt + '. Usare la stessa fascia rende il giro del fattorino più efficiente.</div><button type="button" onclick="applySuggestedSlot(\'' + slot + '\')" style="margin-top:0.5rem; background:#2e7d32; padding:0.5rem 1rem; font-size:0.85rem;">Usa ' + slot + '</button></div>';
     banner.style.display = 'block';
-  } catch(e) { banner.style.display = 'none'; }
+  } catch(e) { console.log('[nearby] errore', e); banner.style.display = 'none'; }
 }
